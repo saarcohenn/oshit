@@ -327,8 +327,13 @@ export const EN: Record<string, string> = {
   'למעלה': 'Up',
   'למטה': 'Down',
   'בשימוש': 'in use',
+  '{n} קטגוריות · לחיצה על שורה פותחת את מילות המפתח שלה':
+    '{n} categories · click a row to open its keywords',
+  'מילות מפתח ({n})': 'Keywords ({n})',
+  'ל"{name}" משויכות {n} עסקאות.': '“{name}” has {n} transactions assigned to it.',
   'לאן להעביר אותן? הקלידו שם קטגוריה קיימת, או השאירו ריק כדי להעביר ל"שונות".':
     'Where should they go? Type an existing category name, or leave blank to move them to Misc.',
+  'למחוק את הקטגוריה "{name}"?': 'Delete the category “{name}”?',
 
   /* ---------- הכנסות ויעדים ---------- */
   '💼 הכנסות': '💼 Income',
@@ -910,7 +915,7 @@ export const EN: Record<string, string> = {
   'קליניקה, סטודיו, עצמאי — מיסים, ציוד, שיווק ועוד': 'Clinic, studio, freelancer — taxes, equipment, marketing and more',
   'למשל: הבית שלנו': 'e.g. Our home',
   'למשל: הקליניקה': 'e.g. The clinic',
-  'צבע {n}': 'Color {n}',
+  'צבע {n}': 'Colour {n}',
   'יוצרים…': 'Creating…',
   'יצירה': 'Create',
   'פרטי משק הבית': 'Household details',
