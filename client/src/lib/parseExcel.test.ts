@@ -217,6 +217,21 @@ describe('makeTransactionId', () => {
   })
 })
 
+describe('הכנסה חדשה', () => {
+  it('מתחילה בלי מקור, כדי שלא תיראה כמו משכורת שכבר מולאה', async () => {
+    const { newIncome } = await import('./plan')
+    const inc = newIncome('n1')
+    expect(inc.name).toBe('')
+    expect(inc).toMatchObject({ id: 'n1', amount: 0, kind: 'recurring' })
+  })
+
+  it('נספרת בכל חודש עד שמגבילים אותה, כמו כל הכנסה קבועה', async () => {
+    const { incomeForMonth, newIncome } = await import('./plan')
+    const inc = { ...newIncome('n1'), name: 'מענק', amount: 300 }
+    expect(incomeForMonth([inc], '2026-12')).toBe(300)
+  })
+})
+
 describe('הכנסה קבועה מוגבלת בזמן', () => {
   it('הכנסה קבועה בלי גבולות חלה על כל חודש — התנהגות קיימת', async () => {
     const { incomeForMonth } = await import('./plan')

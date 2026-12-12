@@ -14,7 +14,7 @@ import { cycleRangeLabel } from '../lib/cycle'
 import { IconArchive, IconChevron, IconClose, IconPlus } from './Icons'
 import { IncomeExpenseChart } from './charts'
 import { transactionMonth } from '../lib/analytics'
-import { tr } from '../lib/i18n'
+import { tr, trf } from '../lib/i18n'
 import {
   addMonths,
   changeSaving,
@@ -23,6 +23,7 @@ import {
   activeInMonth,
   incomeForMonth,
   monthlyPicture,
+  newIncome,
   recurringIncome,
   transactionsForGoal,
 } from '../lib/plan'
@@ -74,6 +75,8 @@ export default function PlanPanel({
     () => (allMonthsIncome ? state.incomes : state.incomes.filter((i) => activeInMonth(i, month))),
     [state.incomes, month, allMonthsIncome],
   )
+  /** השורה שנוספה עכשיו — הסמן עובר לשדה המקור שלה, כי זה מה שממלאים ראשון */
+  const [focusIncomeId, setFocusIncomeId] = useState<string | null>(null)
 
   const goalIdByTx = useMemo(() => {
     const map: Record<string, string | undefined> = {}
@@ -124,10 +127,9 @@ export default function PlanPanel({
   }
   function addIncome() {
     // בראש הרשימה: השורה החדשה היא זו שצריך למלא, ואין סיבה לגלול אליה
-    onSetIncomes([
-      { id: uid(), name: 'משכורת', amount: 0, kind: 'recurring', owner: '' },
-      ...state.incomes,
-    ])
+    const income = newIncome(uid())
+    setFocusIncomeId(income.id)
+    onSetIncomes([income, ...state.incomes])
   }
   function removeIncome(id: string) {
     onSetIncomes(state.incomes.filter((i) => i.id !== id))
@@ -618,6 +620,12 @@ export default function PlanPanel({
                       <input
                         type="text"
                         value={income.name}
+                        placeholder={tr('למשל: משכורת, בונוס')}
+                        aria-label={tr('מקור')}
+                        autoFocus={income.id === focusIncomeId}
+                        onBlur={() => {
+                          if (income.id === focusIncomeId) setFocusIncomeId(null)
+                        }}
                         onChange={(e) => patchIncome(income.id, { name: e.target.value })}
                         style={{ minWidth: 150 }}
                       />
@@ -626,6 +634,7 @@ export default function PlanPanel({
                       <input
                         type="text"
                         value={income.owner ?? ''}
+                        aria-label={tr('של מי')}
                         placeholder={tr('אני / בת הזוג')}
                         onChange={(e) => patchIncome(income.id, { owner: e.target.value })}
                         style={{ width: 120 }}
@@ -678,7 +687,11 @@ export default function PlanPanel({
                         className="icon-btn sm danger"
                         onClick={() => removeIncome(income.id)}
                         title={tr('מחיקת ההכנסה')}
-                        aria-label={`מחיקת ${income.name}`}
+                        aria-label={
+                          income.name.trim()
+                            ? trf('מחיקת "{name}"', { name: income.name })
+                            : tr('מחיקת ההכנסה')
+                        }
                       >
                         <IconClose size={15} />
                       </button>

@@ -342,6 +342,7 @@ export const EN: Record<string, string> = {
   'של מי': 'Whose',
   'אני / בת הזוג': 'Me / partner',
   'משכורת': 'Salary',
+  'למשל: משכורת, בונוס': 'e.g. salary, bonus',
   'מחיקת ההכנסה': 'Delete income',
   'הכנסה צפויה': 'Expected income',
 
