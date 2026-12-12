@@ -3,9 +3,10 @@
  *
  * כל מכשיר שומר את המצב כולו בבת אחת, עם הגרסה שעליה הוא נשען, וטעינה
  * מהשרת מחליפה את המצב המקומי כולו. לכן היא מותרת רק כשאין בו עבודה שעוד
- * לא הגיעה לשרת: עריכה שממתינה להשהיה שלפני השליחה, או שמירה שנשלחה ועוד
- * לא חזרה. עבודה כזו גוברת ותישלח. אם מכשיר אחר כתב בינתיים, השרת ידחה
- * אותה ב-409 — התנגשות אמיתית, שבה מכריעה בדיקת הגרסה ולא טעינה ברקע.
+ * לא הגיעה לשרת: עריכה שממתינה להשהיה שלפני השליחה, שמירה שנשלחה ועוד לא
+ * חזרה, או שמירה שנכשלה. עבודה כזו גוברת ותישלח. אם מכשיר אחר כתב בינתיים,
+ * השרת ידחה אותה ב-409 — התנגשות אמיתית, שבה מכריעה בדיקת הגרסה ולא טעינה
+ * ברקע.
  *
  * הלוגיקה כאן ולא ב-hook כדי שאפשר יהיה לבדוק אותה בלי React.
  */
@@ -18,7 +19,12 @@ export interface LocalWork {
   pending: boolean
   /** שמירה שנשלחה ועוד לא חזרה */
   saving: boolean
+  /** השמירה האחרונה נכשלה (אין קליטה, השרת בהפעלה מחדש), והעריכה רק על המסך */
+  unsaved: boolean
 }
+
+/** יש על המסך משהו שטעינה מהשרת הייתה מוחקת */
+const hasLocalWork = (local: LocalWork) => local.pending || local.saving || local.unsaved
 
 /**
  * מה לעשות כשהשרת מודיע על גרסה של משק הבית.
@@ -31,7 +37,7 @@ export interface LocalWork {
  */
 export function remoteVersionAction(remote: number, local: LocalWork): 'ignore' | 'later' | 'now' {
   if (remote <= local.version) return 'ignore'
-  if (local.pending || local.saving) return 'later'
+  if (hasLocalWork(local)) return 'later'
   return 'now'
 }
 
@@ -40,8 +46,24 @@ export function remoteVersionAction(remote: number, local: LocalWork): 'ignore' 
  *
  * בזמן שהבקשה הייתה בדרך המשתמש יכול היה להתחיל לערוך, ושמירה שלו יכלה
  * להגיע לשרת אחרי שהמצב הזה נקרא — ואז הוא ישן ממה שעל המסך. גרסה זהה
- * מוחלת: התוכן זהה, וכך מחוון הסנכרון חוזר למצב תקין אחרי רענון שנכשל.
+ * מוחלת: כשאין עבודה מקומית התוכן זהה, וכך מחוון הסנכרון חוזר למצב תקין
+ * אחרי רענון שנכשל.
  */
 export function canApplyLoaded(loaded: number, local: LocalWork): boolean {
-  return !local.pending && !local.saving && loaded >= local.version
+  return !hasLocalWork(local) && loaded >= local.version
+}
+
+/**
+ * מה לעשות כשחוזרים למסך: פוקוס לחלון, או טלפון שנפתח שוב.
+ *
+ * - `wait`: עריכה ממתינה או שמירה בדרך. היא תסתיים בעצמה, ואז ייבדק אם
+ *   השרת התקדם בינתיים.
+ * - `save`: השמירה האחרונה נכשלה, והחזרה למסך היא הזדמנות לשלוח אותה שוב.
+ *   טעינה במקומה הייתה מוחקת את העריכה ומחזירה את המחוון למצב תקין, כאילו
+ *   לא קרה דבר.
+ * - `refresh`: אין מה לאבד, ומביאים את מה שהוחמץ.
+ */
+export function focusAction(local: LocalWork): 'wait' | 'save' | 'refresh' {
+  if (local.pending || local.saving) return 'wait'
+  return local.unsaved ? 'save' : 'refresh'
 }
