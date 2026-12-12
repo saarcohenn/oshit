@@ -164,14 +164,22 @@ export function readState(householdId: string): HouseholdState {
     importedFiles: q(
       `SELECT file_name AS name FROM imported_files WHERE household_id = ? ORDER BY imported_at ASC`,
     ).map((f) => f.name),
+    /*
+     * בסדר השמירה (rowid): ‏writeState מכניס את השורות לפי הסדר של הלקוח.
+     * בלי ORDER BY הן חזרו לפי המפתח הראשי, כלומר לפי המזהה האקראי, והכנסה
+     * חדשה שנוספה בראש הרשימה קפצה למקום אחר בטעינה הבאה.
+     */
     incomes: q(
-      `SELECT id, name, amount, kind, month, owner FROM incomes WHERE household_id = ?`,
+      `SELECT id, name, amount, kind, month, from_month AS fromMonth, to_month AS toMonth, owner
+       FROM incomes WHERE household_id = ? ORDER BY rowid`,
     ).map((i) => ({
       id: i.id,
       name: i.name,
       amount: i.amount,
       kind: i.kind,
       ...(i.month ? { month: i.month } : {}),
+      ...(i.fromMonth ? { fromMonth: i.fromMonth } : {}),
+      ...(i.toMonth ? { toMonth: i.toMonth } : {}),
       ...(i.owner ? { owner: i.owner } : {}),
     })),
     goals: q(
@@ -374,10 +382,21 @@ export const writeState = db.transaction((
   if (state.incomes) {
     del('incomes')
     const ins = db.prepare(`
-      INSERT INTO incomes (id, household_id, name, amount, kind, month, owner)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO incomes (id, household_id, name, amount, kind, month, from_month, to_month, owner)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     for (const i of state.incomes as Row[])
-      ins.run(i.id, householdId, i.name, i.amount ?? 0, i.kind ?? 'recurring', nullIfEmpty(i.month), nullIfEmpty(i.owner))
+      ins.run(
+        i.id,
+        householdId,
+        // name הוא NOT NULL: שורה שהגיעה בלי מקור לא מפילה את שמירת כל משק הבית
+        i.name ?? '',
+        i.amount ?? 0,
+        i.kind ?? 'recurring',
+        nullIfEmpty(i.month),
+        nullIfEmpty(i.fromMonth),
+        nullIfEmpty(i.toMonth),
+        nullIfEmpty(i.owner),
+      )
   }
 
   if (state.goals) {

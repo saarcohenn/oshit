@@ -156,6 +156,9 @@ CREATE TABLE IF NOT EXISTS incomes (
   amount        REAL NOT NULL DEFAULT 0,
   kind          TEXT NOT NULL DEFAULT 'recurring',
   month         TEXT,
+  -- מאיזה חודש ועד איזה חודש הכנסה קבועה קיימת. ריק = בלי גבול
+  from_month    TEXT,
+  to_month      TEXT,
   owner         TEXT,
   PRIMARY KEY (household_id, id)
 );
@@ -327,6 +330,12 @@ addColumnIfMissing('transactions', 'sightings', 'TEXT')
  */
 addColumnIfMissing('transactions', 'one_off', 'INTEGER NOT NULL DEFAULT 0')
 addColumnIfMissing('transactions', 'person', 'TEXT')
+/*
+ * גבולות ההכנסה הקבועה. הלקוח שלח fromMonth ו-toMonth, אבל לטבלה לא היו
+ * עמודות, וכל שמירה מחקה אותם בשקט — הכנסה שהוגבלה בזמן חזרה לחול תמיד.
+ */
+addColumnIfMissing('incomes', 'from_month', 'TEXT')
+addColumnIfMissing('incomes', 'to_month', 'TEXT')
 
 /*
  * סוכנים: טקסט באנגלית לצד העברית, ועלות מדויקת לכל ריצה.
