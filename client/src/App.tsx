@@ -20,6 +20,7 @@ import { addMonths } from './lib/plan'
 import { api, type AuthUser, type InviteInfo } from './lib/api'
 import { availableMonths, summarize, transactionMonth } from './lib/analytics'
 import { budgetsForCategories } from './lib/budgets'
+import { reassignTransactions, withCategories } from './lib/categories'
 import { monthLabel } from './lib/format'
 import { applyTheme, loadTheme, type Theme } from './lib/theme'
 import { tr, trf, useLang } from './lib/i18n'
@@ -551,34 +552,18 @@ function AppShell({
   }
 
   /**
-   * שומר את ערכת הקטגוריות, ומוחק את התקציבים של קטגוריות שכבר אינן בה.
+   * שומר את ערכת הקטגוריות, ומנתק תקציבים, יעדים וכללי בית עסק מקטגוריה שהוסרה.
    *
-   * כל מחיקה של קטגוריה מגיעה לכאן: גם זו שהעבירה עסקאות (reassignCategory)
-   * וגם זו שלא היו לה עסקאות, שעד כה השאירה את התקציב שלה מאחור.
+   * כל מחיקה של קטגוריה מגיעה לכאן: גם זו שהעבירה קודם עסקאות (reassignCategory)
+   * וגם זו שלא היו לה עסקאות.
    */
   function setCategories(categories: Category[]) {
-    setState((prev) => ({
-      ...prev,
-      categories,
-      budgets: budgetsForCategories(prev.budgets, categories),
-    }))
+    setState((prev) => withCategories(prev, categories))
   }
 
-  /** מעביר עסקאות מקטגוריה שנמחקה אל קטגוריה אחרת */
+  /** מעביר עסקאות, וכללי בית עסק, מקטגוריה שנמחקת אל קטגוריה אחרת */
   function reassignCategory(from: CategoryId, to: CategoryId) {
-    setState((prev) => ({
-      ...prev,
-      transactions: prev.transactions.map((t) =>
-        t.category === from ? { ...t, category: to } : t,
-      ),
-      merchantRules: prev.merchantRules.map((r) =>
-        r.category === from ? { ...r, category: to } : r,
-      ),
-      budgets: prev.budgets.filter((b) => b.category !== from),
-      goals: prev.goals.map((g) =>
-        g.linkedCategory === from ? { ...g, linkedCategory: to } : g,
-      ),
-    }))
+    setState((prev) => reassignTransactions(prev, from, to))
   }
 
   /** מעלה לשרת נתונים שנשמרו בגרסה שרצה כולה בדפדפן */
@@ -987,9 +972,14 @@ function AppShell({
               />
             )}
             {tab === 'categories' && (
+              /*
+               * השימוש נספר על העסקאות אחרי כללי בית העסק, כי שם נשמר כל שיוך ידני.
+               * על העסקאות הגולמיות, קטגוריה שכל העסקאות שלה שויכו ידנית נראתה
+               * לא בשימוש, ונמחקה בלי לשאול לאן להעביר אותן.
+               */
               <CategoriesPanel
                 categories={state.categories}
-                transactions={state.transactions}
+                transactions={transactions}
                 onChange={setCategories}
                 onReassign={reassignCategory}
               />
