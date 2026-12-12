@@ -19,6 +19,11 @@ export function useHouseholdState() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [state, setState] = useState<AppState>(EMPTY_STATE)
   const [loadStatus, setLoadStatus] = useState<LoadStatus>('loading')
+  /**
+   * המצב שעל המסך הוא של משק הבית הפעיל. לא כך בזמן טעינה מלאה, וגם לא אחרי
+   * שנכשלה: אז נשאר על המסך מה שהיה בו לפניה.
+   */
+  const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   /** יש עריכה שהשרת עוד לא אישר, גם אם היא במשק בית שכבר יצאנו ממנו */
   const [unsaved, setUnsaved] = useState(false)
@@ -48,7 +53,10 @@ export function useHouseholdState() {
 
   /** כל מה שנערך כאן ועוד לא נשמר, גם במשק בית שכבר יצאנו ממנו */
   const [queue] = useState(
-    () => new SaveQueue<AppState>(async (id, next, version) => (await api.putState(id, next, version)).version),
+    () =>
+      new SaveQueue<AppState>(
+        async (id, next, version, signal) => (await api.putState(id, next, version, signal)).version,
+      ),
   )
   /** המצב שעל המסך, כולל עריכה שעוד לא רונדרה */
   const stateRef = useRef(state)
@@ -67,6 +75,7 @@ export function useHouseholdState() {
     stateRef.current = next
     setState(next)
     loadedFor.current = id
+    setLoaded(true)
     setLoadStatus('ready')
     setLoadError(null)
     localStorage.setItem(ACTIVE_KEY, id)
@@ -80,6 +89,7 @@ export function useHouseholdState() {
         // אין מה לערוך, ומה שעוד לא נשמר במשק הבית הזה כבר לא יישלח
         setLoadStatus('loading')
         loadedFor.current = null
+        setLoaded(false)
         remoteVersion.current = 0
         opening.current++
         queue.drop(id)
@@ -88,15 +98,15 @@ export function useHouseholdState() {
       try {
         const { version, ...next } = await api.getState(id)
         if (opening.current !== asked) return // נפתח בינתיים משק בית אחר
-        const loaded = version ?? 0
-        remoteVersion.current = Math.max(remoteVersion.current, loaded)
+        const loadedVersion = version ?? 0
+        remoteVersion.current = Math.max(remoteVersion.current, loadedVersion)
         /*
          * ברענון ברקע המסך נשאר פעיל, והמשתמש יכול היה לערוך בזמן שהבקשה
          * הייתה בדרך. העריכה גוברת ותישלח; אם היא נשענת על גרסה ישנה, בדיקת
          * הגרסה בשרת תכריע (409), ולא טעינה שמוחקת אותה בלי לשאול.
          */
-        if (!canApplyLoaded(loaded, queue.work(id))) return
-        queue.track(id, loaded)
+        if (!canApplyLoaded(loadedVersion, queue.work(id))) return
+        queue.track(id, loadedVersion)
         show(id, { ...EMPTY_STATE, ...next })
       } catch (err) {
         if (opening.current !== asked) return
@@ -406,6 +416,7 @@ export function useHouseholdState() {
     readOnly,
     blockedAt,
     status: syncStatus(loadStatus, unsaved, saveFailure !== null),
+    loaded,
     loadError,
     saveFailure,
     liveAt,

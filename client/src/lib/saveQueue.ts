@@ -1,4 +1,5 @@
 import { ConflictError, ForbiddenError } from './api'
+import { tr } from './i18n'
 import type { LocalWork } from './sync'
 
 /** כמה מחכים אחרי עריכה לפני ששולחים: הקלדה רציפה לא תייצר בקשה לכל הקשה */
@@ -6,6 +7,8 @@ export const SAVE_DELAY_MS = 600
 
 const FIRST_RETRY_MS = 2_000
 const MAX_RETRY_MS = 60_000
+const FIRST_LIMIT_MS = 30_000
+const MAX_LIMIT_MS = 300_000
 
 /**
  * כמה מחכים אחרי כישלון לפני שמנסים שוב. ההמתנה מוכפלת מכישלון לכישלון: נפילה
@@ -13,6 +16,17 @@ const MAX_RETRY_MS = 60_000
  */
 export function retryDelay(failures: number): number {
   return Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** (failures - 1))
+}
+
+/**
+ * כמה מחכים לתשובה על שמירה לפני שקוטעים אותה ושולחים שוב. ל-fetch אין גבול
+ * משלו, ובקשה שנתקעה (טלפון שעבר בין רשתות, למשל) מחזיקה אחריה את כל מה שנערך מאז.
+ *
+ * הגבול מוכפל מקטיעה לקטיעה, כי אולי הבקשה לא נתקעה אלא איטית: כל שמירה שולחת את
+ * המצב כולו, ובקליטה חלשה גבול קבוע היה קוטע אותה שוב ושוב, בלי סוף.
+ */
+export function saveLimit(cutOff: number): number {
+  return Math.min(MAX_LIMIT_MS, FIRST_LIMIT_MS * 2 ** cutOff)
 }
 
 /** למה שמירה נכשלה, ובאיזה משק בית */
@@ -45,6 +59,8 @@ interface Copy<S> {
   timer: ReturnType<typeof setTimeout> | null
   /** כמה ניסיונות נכשלו ברצף */
   failures: number
+  /** כמה שמירות נקטעו בלי תשובה מאז האחרונה שהצליחה */
+  cutOff: number
   failure: SaveFailure | null
 }
 
@@ -71,8 +87,10 @@ export class SaveQueue<S> {
   events: SaveEvents | null = null
   private readonly copies = new Map<string, Copy<S>>()
 
-  /** ‏send שולח מצב שלם על הגרסה שהוא נשען עליה, ומחזיר את הגרסה שנוצרה */
-  constructor(private readonly send: (id: string, state: S, version: number) => Promise<number>) {}
+  /** ‏send שולח מצב שלם על הגרסה שהוא נשען עליה, ומחזיר את הגרסה שנוצרה. ‏signal קוטע אותו */
+  constructor(
+    private readonly send: (id: string, state: S, version: number, signal: AbortSignal) => Promise<number>,
+  ) {}
 
   /** מצב שהגיע מהשרת. מכאן עריכות נשענות על הגרסה שלו */
   track(id: string, version: number): void {
@@ -85,6 +103,7 @@ export class SaveQueue<S> {
       saving: false,
       timer: null,
       failures: 0,
+      cutOff: 0,
       failure: null,
     })
   }
@@ -171,10 +190,21 @@ export class SaveQueue<S> {
     if (copy.saving || !isUnsaved(copy)) return
     copy.saving = true
     const sending = copy.edits
-    const result = await this.send(id, copy.state as S, copy.version).then(
+    /*
+     * קטיעה לא מסכנת כלום גם אם הבקשה דווקא הגיעה לשרת. אם היא נכתבה, הניסיון
+     * הבא ימשיך מהגרסה שהיא יצרה (own, למטה); ואם היא תגיע אחריו, השרת ידחה
+     * אותה, כי היא נשענת על גרסה ישנה.
+     */
+    const request = new AbortController()
+    const limit = setTimeout(() => {
+      copy.cutOff++
+      request.abort()
+    }, saveLimit(copy.cutOff))
+    const result = await this.send(id, copy.state as S, copy.version, request.signal).then(
       (version) => ({ version }),
-      (error: unknown) => ({ error }),
+      (error: unknown) => ({ error: request.signal.aborted ? new Error(tr('השרת לא ענה בזמן')) : error }),
     )
+    clearTimeout(limit)
     copy.saving = false
     // ויתרנו על העותק בזמן שהשמירה הייתה בדרך, והתוצאה שלה כבר לא משנה
     if (this.copies.get(id) !== copy) return
@@ -183,6 +213,7 @@ export class SaveQueue<S> {
       copy.version = result.version
       copy.saved = sending
       copy.failures = 0
+      copy.cutOff = 0
       copy.failure = null
       // מה שנערך בזמן שהשמירה הייתה בדרך; אם ההשהיה שלו עוד רצה, היא תשלח אותו
       if (!copy.timer) void this.save(id, copy)

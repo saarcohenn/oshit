@@ -205,6 +205,7 @@ function AppShell({
     readOnly,
     blockedAt,
     status,
+    loaded,
     loadError,
     saveFailure,
     liveAt,
@@ -861,6 +862,7 @@ function AppShell({
           <ConflictNotice
             key={`${householdId}-${at}`}
             elsewhere={nameElsewhere(householdId)}
+            screen={loaded ? 'latest' : status === 'loading' ? 'loading' : 'outdated'}
             onDismiss={() => dismissConflict(householdId)}
           />
         ))}
@@ -1045,19 +1047,33 @@ function ReadOnlyNotice({ name, blockedAt }: { name: string; blockedAt: number }
 }
 
 /**
- * שמירה שנדחתה כי מכשיר אחר שמר לפניה. המסך כבר מציג את מה שבשרת, ומה שנערך
- * כאן אבד — בלי הודעה הוא פשוט נעלם מול העיניים.
+ * שמירה שנדחתה כי מכשיר אחר שמר לפניה. המסך עובר למה שבשרת, ומה שנערך כאן
+ * אבד — בלי הודעה הוא פשוט נעלם מול העיניים.
  *
  * ‏elsewhere: השם של משק הבית, כשזה קרה באחד שכבר יצאנו ממנו. על המסך יש נתונים
  * של בית אחר, וההודעה צריכה לומר לאן לחזור.
+ *
+ * ‏screen: מה רואים עכשיו. הנתונים העדכניים נטענים רק אחרי הדחייה, והטעינה יכולה
+ * להתעכב או להיכשל. עד שהם כאן, מה שעל המסך הוא עוד העריכה שנדחתה.
  */
-function ConflictNotice({ elsewhere, onDismiss }: { elsewhere: string | null; onDismiss: () => void }) {
+function ConflictNotice({
+  elsewhere,
+  screen,
+  onDismiss,
+}: {
+  elsewhere: string | null
+  screen: 'loading' | 'latest' | 'outdated'
+  onDismiss: () => void
+}) {
   return (
     <div className="notice warn notice-row conflict-notice" role="alert">
       {elsewhere === null ? (
         <span className="grow">
           <b>{tr('מה ששיניתם כאן לאחרונה לא נשמר')}</b>{' · '}
-          {tr('בינתיים נשמר שינוי ממכשיר אחר, והמסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.')}
+          {tr('בינתיים נשמר שינוי ממכשיר אחר.')}{' '}
+          {screen === 'latest' && tr('המסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.')}
+          {screen === 'outdated' &&
+            tr('הנתונים העדכניים עוד לא נטענו. אם עדיין צריך, עשו את השינוי שוב אחרי שהמסך יתעדכן.')}
         </span>
       ) : (
         <span className="grow">

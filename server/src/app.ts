@@ -726,7 +726,7 @@ households.put('/:id/agents/budget', member('owner'), (req, res) => {
  * הדגמה — אותו צינור, בלי מודל ובלי עלות. לבעלים בלבד, כמו כל הפעלה.
  *
  * הדגמה שכבר רצה אינה שגיאה: המשתמש ביקש לראות הדגמה, והיא רצה. וגם לא
- * 409 — הלקוח מפרש כל 409 כהתנגשות גרסאות ומטעין מחדש את משק הבית.
+ * 409, ששמור במשקי בית להתנגשות גרסאות.
  */
 households.post('/:id/agents/demo', member('owner'), (req, res) => {
   const started = startDemo(pathParam(req.params.id))
@@ -743,7 +743,7 @@ households.post('/:id/agents/:agent/run', member('owner'), (req, res) => {
   if (!def) return res.status(404).json({ error: 'סוכן לא מוכר' })
   if (!def.enabled) return res.status(400).json({ error: 'הסוכן כבוי' })
   const result = enqueueRun(pathParam(req.params.id), agent, req.user!.id)
-  // 503 ולא 409: הלקוח מפרש כל 409 כהתנגשות גרסאות
+  // 503 ולא 409, ששמור במשקי בית להתנגשות גרסאות
   if (!result.ok) return res.status(503).json({ error: 'שירות הסוכנים לא מוגדר בשרת הזה' })
   res.status(202).json(result)
 })

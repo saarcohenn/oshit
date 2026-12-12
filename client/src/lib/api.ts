@@ -143,7 +143,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; currentVersion?: number; own?: boolean }
-    if (res.status === 409) throw new ConflictError(body.currentVersion ?? 0, body.own)
+    // התנגשות היא רק 409 שאומר מה הגרסה. אחרת התשובה נקטעה באמצע ואי אפשר לדעת
+    // של מי הגרסה, או שזה סירוב אחר לגמרי (דוא״ל שכבר רשום), ויש לו הודעה משלו
+    if (res.status === 409 && body.currentVersion !== undefined) throw new ConflictError(body.currentVersion, body.own)
     if (res.status === 401) {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
       throw new UnauthorizedError()
@@ -316,10 +318,11 @@ export const api = {
   agentsDemo: (id: string) =>
     request<{ ok: true; alreadyRunning: boolean }>(`/households/${id}/agents/demo`, { method: 'POST' }),
 
-  putState: (id: string, state: AppState, version: number) =>
+  putState: (id: string, state: AppState, version: number, signal?: AbortSignal) =>
     request<{ ok: true; version: number }>(`/households/${id}/state`, {
       method: 'PUT',
       body: JSON.stringify({ ...state, version }),
+      signal,
     }),
 
   importState: (id: string, payload: unknown) =>

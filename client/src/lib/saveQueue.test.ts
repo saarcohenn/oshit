@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConflictError, ForbiddenError } from './api'
-import { retryDelay, SAVE_DELAY_MS, SaveQueue } from './saveQueue'
+import { retryDelay, SAVE_DELAY_MS, saveLimit, SaveQueue } from './saveQueue'
 import { canApplyLoaded, remoteVersionAction } from './sync'
 
 /*
@@ -14,11 +14,11 @@ function setup() {
   ])
   const sent: Array<{ id: string; state: string; version: number }> = []
   /** מחליף את התשובה של השרת: null — השרת עונה כרגיל */
-  const server = { houses, sent, answer: null as null | (() => Promise<number>) }
+  const server = { houses, sent, answer: null as null | ((signal: AbortSignal) => Promise<number>) }
 
-  const queue = new SaveQueue<string>(async (id, state, version) => {
+  const queue = new SaveQueue<string>(async (id, state, version, signal) => {
     sent.push({ id, state, version })
-    if (server.answer) return server.answer()
+    if (server.answer) return server.answer(signal)
     const house = houses.get(id)!
     if (house.version !== version) throw new ConflictError(house.version)
     house.version++
@@ -190,6 +190,77 @@ describe('שמירה שנכשלה', () => {
   })
 })
 
+describe('שמירה בלי תשובה', () => {
+  /** בקשה שנתקעה: לא חוזרת עד שקוטעים אותה */
+  const stuck = (signal: AbortSignal) =>
+    new Promise<number>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+
+  it('נקטעת אחרי חצי דקה, ומה שנערך מאז יוצא בניסיון הבא', async () => {
+    const { queue, server } = setup()
+    server.answer = stuck
+    queue.edit('home', 'a')
+    await pass(SAVE_DELAY_MS)
+    queue.edit('home', 'ab')
+    // גם חזרה למסך לא עוקפת אותה: שתי שמירות במקביל היו מתנגשות זו בזו
+    queue.flush()
+    await pass(29_999)
+    expect(server.sent).toHaveLength(1)
+    expect(queue.failures).toEqual([])
+
+    server.answer = null
+    await pass(1)
+    expect(queue.failures).toEqual([{ householdId: 'home', message: 'השרת לא ענה בזמן' }])
+    await pass(2_000)
+    expect(server.sent[1]).toEqual({ id: 'home', state: 'ab', version: 7 })
+    expect(queue.work('home')).toEqual({ version: 8, unsaved: false })
+  })
+
+  it('איטית ולא תקועה: מקבלת יותר זמן בכל פעם, עד שהיא עוברת', async () => {
+    const { queue, server } = setup()
+    // מצב גדול בקליטה חלשה: מאה שניות עד שהשרת מקבל את כולו
+    server.answer = (signal) =>
+      new Promise<number>((resolve, reject) => {
+        const arrived = setTimeout(() => {
+          server.houses.set('home', { version: 8, state: 'a' })
+          resolve(8)
+        }, 100_000)
+        signal.addEventListener('abort', () => {
+          clearTimeout(arrived)
+          reject(signal.reason)
+        })
+      })
+    queue.edit('home', 'a')
+    await pass(SAVE_DELAY_MS + 30_000 + 2_000 + 60_000)
+    expect(server.sent).toHaveLength(2)
+    expect(queue.unsaved).toBe(true)
+    // חזרה למסך שולחת מיד, אבל לא מחזירה את הגבול לחצי דקה
+    queue.flush()
+    await pass(100_000)
+    expect(server.sent).toHaveLength(3)
+    expect(queue.work('home')).toEqual({ version: 8, unsaved: false })
+  })
+
+  it('אחרי שמירה שהצליחה מתחילים שוב מחצי דקה', async () => {
+    const { queue, server } = setup()
+    server.answer = stuck
+    queue.edit('home', 'a')
+    await pass(SAVE_DELAY_MS + 30_000)
+    server.answer = null
+    await pass(2_000)
+    expect(queue.unsaved).toBe(false)
+    // והגבול של השמירה שהצליחה לא נשאר תלוי באוויר אחריה
+    await pass(600_000)
+    expect(queue.failures).toEqual([])
+
+    server.answer = stuck
+    queue.edit('home', 'ab')
+    await pass(SAVE_DELAY_MS + 29_999)
+    expect(queue.failures).toEqual([])
+    await pass(1)
+    expect(queue.failures).toHaveLength(1)
+  })
+})
+
 describe('שמירה שהשרת סירב לה', () => {
   it.each([
     ['התנגשות', new ConflictError(9)],
@@ -293,6 +364,8 @@ describe('מעבר בין משקי בית', () => {
     queue.edit('home', 'ab')
     queue.flush()
     expect(server.sent).toHaveLength(1)
+    // מי שחוזר עוד לפני שהיא הסתיימה מוצא את מה שהשאיר. בשרת עוד נמצא המצב הישן
+    expect(queue.unsavedState('home')).toBe('ab')
     server.answer = null
     server.houses.set('home', { version: 8, state: 'a' })
     slow.resolve(8)
@@ -365,5 +438,12 @@ describe('המרווח בין ניסיונות', () => {
     expect([1, 2, 3, 4, 5, 6, 7].map(retryDelay)).toEqual([2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000])
     // לילה שלם בלי שרת
     expect(retryDelay(5_000)).toBe(60_000)
+  })
+})
+
+describe('כמה מחכים לתשובה', () => {
+  it('מוכפל מקטיעה לקטיעה, ונעצר בחמש דקות', () => {
+    expect([0, 1, 2, 3, 4, 5].map(saveLimit)).toEqual([30_000, 60_000, 120_000, 240_000, 300_000, 300_000])
+    expect(saveLimit(5_000)).toBe(300_000)
   })
 })
