@@ -148,8 +148,15 @@ export function readState(householdId: string): HouseholdState {
     transactions,
     accountMovements,
     annotations,
+    /*
+     * רק תקציבים של קטגוריות שקיימות. לתקציב של קטגוריה שנמחקה אין שורה
+     * בשום מסך, ולכן הוא לא יוצא מכאן — לא ללקוח, לא לייצוא ולא לסוכנים.
+     * שורה כזו שכבר שמורה נמחקת בשמירה הבאה (ראו writeState).
+     */
     budgets: q(
-      `SELECT category, limit_amount AS "limit" FROM budgets WHERE household_id = ?`,
+      `SELECT b.category, b.limit_amount AS "limit" FROM budgets b
+       WHERE b.household_id = ?
+         AND EXISTS (SELECT 1 FROM categories c WHERE c.household_id = b.household_id AND c.id = b.category)`,
     ),
     merchantRules: q(
       `SELECT merchant_key AS merchantKey, category, necessity, alias, frequency
@@ -345,6 +352,19 @@ export const writeState = db.transaction((
       'INSERT INTO budgets (household_id, category, limit_amount) VALUES (?, ?, ?)',
     )
     for (const b of state.budgets as Row[]) ins.run(householdId, b.category, b.limit)
+  }
+
+  /*
+   * תקציב קיים רק לצד הקטגוריה שלו. לקוח שעוד רץ בגרסה ישנה, או גיבוי, יכולים
+   * לשלוח תקציב של קטגוריה שנמחקה — והוא נמחק כאן במקום להישאר בטבלה. זה לא
+   * רק סדר: קטגוריית ברירת מחדל שנמחקה חוזרת באותו מזהה בהחלפת סוג
+   * (changeKind), והייתה חוזרת יחד עם התקציב הישן שלה.
+   */
+  if (state.categories || state.budgets) {
+    db.prepare(
+      `DELETE FROM budgets WHERE household_id = ?
+         AND category NOT IN (SELECT id FROM categories WHERE household_id = ?)`,
+    ).run(householdId, householdId)
   }
 
   if (state.merchantRules) {

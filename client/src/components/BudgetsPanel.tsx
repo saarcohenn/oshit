@@ -3,12 +3,14 @@ import type { Budget, CategoryId, Transaction } from '../types'
 import { NECESSITY_LABEL } from '../lib/categories'
 import { useCategories } from '../lib/categoryContext'
 import { availableMonths, partialMonths, summarize } from '../lib/analytics'
+import { budgetsForCategories } from '../lib/budgets'
 import { ils, monthLabel, pct, plural } from '../lib/format'
 import { tr, trf } from '../lib/i18n'
 
 interface Props {
   transactions: Transaction[]
   month: string
+  /** כל התקציבים השמורים — ייתכן שגם של קטגוריות שכבר נמחקו */
   budgets: Budget[]
   onSetBudget: (category: CategoryId, limit: number) => void
 }
@@ -32,10 +34,17 @@ function averages(transactions: Transaction[]): Map<CategoryId, number> {
   return result
 }
 
-export default function BudgetsPanel({ transactions, month, budgets, onSetBudget }: Props) {
+export default function BudgetsPanel({ transactions, month, budgets: saved, onSetBudget }: Props) {
   const cats = useCategories()
   const summary = useMemo(() => summarize(transactions, month), [transactions, month])
   const avg = useMemo(() => averages(transactions), [transactions])
+
+  /*
+   * רק תקציבים של קטגוריות שמוצגות בטבלה. לתקציב של קטגוריה שנמחקה אין
+   * שורה, ולכן הוא לא נכנס לסכום, לספירה, לניצול או לחריגות — אחרת הכרטיסים
+   * מראים מספר שאי אפשר להגיע אליו מהשורות.
+   */
+  const budgets = budgetsForCategories(saved, cats.list)
 
   const spent = new Map(summary.byCategory.map((c) => [c.category, c.total]))
   const budgetMap = new Map(budgets.map((b) => [b.category, b.limit]))
@@ -44,11 +53,16 @@ export default function BudgetsPanel({ transactions, month, budgets, onSetBudget
   const budgetedSpend = budgets.reduce((s, b) => s + (spent.get(b.category) ?? 0), 0)
   const over = budgets.filter((b) => (spent.get(b.category) ?? 0) > b.limit)
 
-  /** ממלא תקציב לכל קטגוריה פעילה לפי הממוצע בפועל, מעוגל ל-50 ₪ */
+  /**
+   * ממלא תקציב לכל קטגוריה פעילה לפי הממוצע בפועל, מעוגל ל-50 ₪.
+   * עובר על הקטגוריות שבטבלה ולא על הממוצעים: עסקאות שעדיין מצביעות על
+   * קטגוריה שנמחקה היו יוצרות לה תקציב יתום מחדש.
+   */
   function suggestAll() {
-    for (const [category, value] of avg) {
+    for (const cat of cats.list) {
+      const value = avg.get(cat.id) ?? 0
       if (value < 50) continue
-      onSetBudget(category, Math.round(value / 50) * 50)
+      onSetBudget(cat.id, Math.round(value / 50) * 50)
     }
   }
 

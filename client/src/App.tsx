@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AccountMovement,
   Budget,
+  Category,
   CategoryId,
   Frequency,
   MerchantRule,
@@ -18,6 +19,7 @@ import { setCycleStartDay } from './lib/cycle'
 import { addMonths } from './lib/plan'
 import { api, type AuthUser, type InviteInfo } from './lib/api'
 import { availableMonths, summarize, transactionMonth } from './lib/analytics'
+import { budgetsForCategories } from './lib/budgets'
 import { monthLabel } from './lib/format'
 import { applyTheme, loadTheme, type Theme } from './lib/theme'
 import { tr, trf, useLang } from './lib/i18n'
@@ -548,6 +550,20 @@ function AppShell({
     setTab('import')
   }
 
+  /**
+   * שומר את ערכת הקטגוריות, ומוחק את התקציבים של קטגוריות שכבר אינן בה.
+   *
+   * כל מחיקה של קטגוריה מגיעה לכאן: גם זו שהעבירה עסקאות (reassignCategory)
+   * וגם זו שלא היו לה עסקאות, שעד כה השאירה את התקציב שלה מאחור.
+   */
+  function setCategories(categories: Category[]) {
+    setState((prev) => ({
+      ...prev,
+      categories,
+      budgets: budgetsForCategories(prev.budgets, categories),
+    }))
+  }
+
   /** מעביר עסקאות מקטגוריה שנמחקה אל קטגוריה אחרת */
   function reassignCategory(from: CategoryId, to: CategoryId) {
     setState((prev) => ({
@@ -601,7 +617,7 @@ function AppShell({
    * ומספר העסקאות בחודש בשקט, כהקשר.
    */
   const monthSummary = useMemo(() => summarize(transactions, activeMonth), [transactions, activeMonth])
-  const budgetOverruns = state.budgets.filter((b) => {
+  const budgetOverruns = budgetsForCategories(state.budgets, state.categories).filter((b) => {
     const spent = monthSummary.byCategory.find((c) => c.category === b.category)?.total ?? 0
     return spent > b.limit
   }).length
@@ -974,7 +990,7 @@ function AppShell({
               <CategoriesPanel
                 categories={state.categories}
                 transactions={state.transactions}
-                onChange={(categories) => setState((p) => ({ ...p, categories }))}
+                onChange={setCategories}
                 onReassign={reassignCategory}
               />
             )}
