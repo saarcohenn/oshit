@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'r
 import type { AgentEvent, AppState } from '../types'
 import { api, ConflictError, ForbiddenError, type Household, type HouseholdKind } from './api'
 import { EMPTY_STATE } from './storage'
+import { canApplyLoaded, remoteVersionAction, type LocalWork } from './sync'
 
 const ACTIVE_KEY = 'oshit.activeHousehold'
 const LEGACY_STATE_KEYS = ['oshit.state.v1', 'kaspit.state.v1']
@@ -36,9 +37,16 @@ export function useHouseholdState() {
 
   const stateRef = useRef(state)
   stateRef.current = state
+  /** ההשהיה שלפני שמירה. קיים רק כל עוד יש עריכה שעוד לא נשלחה */
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** שמירה שנשלחה ועוד לא חזרה */
+  const saving = useRef(false)
+  /** משק בית שנערך בזמן ששמירה קודמת הייתה בדרך; יישמר כשהיא תחזור */
+  const saveQueued = useRef<string | null>(null)
   // הגרסה שעליה נשען המצב הנוכחי, לבקרת מקביליות מול השרת
   const version = useRef(0)
+  /** הגרסה הגבוהה ביותר שהשרת הודיע עליה במשק הבית שעל המסך */
+  const remoteVersion = useRef(0)
   // שמירה נדחית רק אחרי טעינה מוצלחת, כדי שהמצב הריק ההתחלתי לא ידרוס נתונים
   const loadedFor = useRef<string | null>(null)
   /*
@@ -50,13 +58,39 @@ export function useHouseholdState() {
    */
   const fromServer = useRef(false)
 
+  /** מה שיש על המסך הזה ועוד לא בשרת — מה שטעינה מהשרת הייתה דורסת */
+  const localWork = (): LocalWork => ({
+    version: version.current,
+    pending: saveTimer.current !== null,
+    saving: saving.current,
+  })
+
   const loadHousehold = useCallback(async (id: string, silent = false) => {
     // רענון חי לא מחזיר את המסך למצב טעינה — המשתמש באמצע עבודה
-    if (!silent) setStatus('loading')
-    loadedFor.current = null
+    if (!silent) {
+      // טעינה מלאה (פתיחה, מעבר בין בתים, התנגשות) מחליפה את המצב כולו:
+      // עד שתסתיים אין מה לשמור, ועריכה שעוד ממתינה כבר לא תישלח
+      setStatus('loading')
+      loadedFor.current = null
+      if (saveTimer.current) clearTimeout(saveTimer.current)
+      saveTimer.current = null
+      saveQueued.current = null
+      remoteVersion.current = 0
+    }
     try {
       const { version: loadedVersion, ...next } = await api.getState(id)
-      version.current = loadedVersion ?? 0
+      const loaded = loadedVersion ?? 0
+      if (silent) {
+        /*
+         * ברענון ברקע המסך נשאר פעיל, והמשתמש יכול היה לערוך בזמן שהבקשה
+         * הייתה בדרך. העריכה גוברת ותישלח; אם היא נשענת על גרסה ישנה, בדיקת
+         * הגרסה בשרת תכריע (409), ולא טעינה שמוחקת אותה בלי לשאול.
+         */
+        if (loadedFor.current !== id) return // עברנו בינתיים למשק בית אחר
+        remoteVersion.current = Math.max(remoteVersion.current, loaded)
+        if (!canApplyLoaded(loaded, localWork())) return
+      }
+      version.current = loaded
       fromServer.current = true
       setState({ ...EMPTY_STATE, ...next })
       loadedFor.current = id
@@ -91,25 +125,43 @@ export function useHouseholdState() {
     })()
   }, [refreshHouseholds, loadHousehold])
 
-  /** שמירה מושהית בכל שינוי מצב */
-  useEffect(() => {
-    if (!activeId || loadedFor.current !== activeId) return
-    // המצב הזה הגיע מהשרת ולא מהמשתמש — אין מה להחזיר לו
-    if (fromServer.current) {
-      fromServer.current = false
-      return
-    }
-    if (saveTimer.current) clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => {
+  /**
+   * טוען גרסה שמכשיר אחר כתב, אם אפשר לעשות זאת בלי לדרוס עבודה מקומית.
+   * נקראת כשהשרת מודיע על גרסה, ושוב כשכל שמירה חוזרת: גרסה שהגיעה באמצע
+   * שמירה נבדקת רק אז, כשכבר ידוע אם זו הייתה הכתיבה שלנו.
+   */
+  const catchUp = useCallback(() => {
+    const id = loadedFor.current
+    if (!id || remoteVersionAction(remoteVersion.current, localWork()) !== 'now') return
+    setLiveAt(Date.now())
+    void loadHousehold(id, true)
+  }, [loadHousehold])
+
+  /**
+   * שולח את המצב המקומי לשרת — שמירה אחת בכל רגע.
+   *
+   * שמירה שנייה שהייתה יוצאת לפני שהראשונה חזרה הייתה נשענת על הגרסה
+   * הישנה, נדחית ב-409, והטעינה שאחריה הייתה מוחקת את העריכה. בטלפון עם
+   * קליטה חלשה מספיקות לזה שתי עריכות בהפרש של שנייה.
+   */
+  const save = useCallback(
+    function save(id: string) {
       // הבדיקה חוזרת גם כאן: בין תזמון השמירה לבין הרגע שהיא רצה אפשר היה
       // להחליף משק בית או להתחיל טעינה מחדש, ואז השמירה הייתה כותבת
       // מצב של משק בית אחד לתוך אחר, או דורסת נתונים בשרת במצב חלקי
-      if (loadedFor.current !== activeId) return
+      if (loadedFor.current !== id) return
+      if (saving.current) {
+        // תצא כשהשמירה הנוכחית תחזור, על הגרסה שהיא תקבל
+        saveQueued.current = id
+        return
+      }
+      saving.current = true
       setStatus('saving')
       api
-        .putState(activeId, stateRef.current, version.current)
+        .putState(id, stateRef.current, version.current)
         .then((res) => {
-          version.current = res.version
+          // אם בינתיים עברנו למשק בית אחר, הגרסה הזו אינה שלו
+          if (loadedFor.current === id) version.current = Math.max(version.current, res.version)
           setStatus('ready')
           setError(null)
         })
@@ -119,9 +171,13 @@ export function useHouseholdState() {
              * מכשיר אחר כתב בינתיים. במקום לדרוס אותו, נטען מחדש מהשרת.
              * זה בדיוק התרחיש של מחשב וטלפון פתוחים במקביל: קודם לכן
              * הלשונית הישנה הייתה מנצחת ומוחקת את מה שנעשה בשנייה.
+             *
+             * אם בינתיים עברנו למשק בית אחר, טעינה כאן הייתה מציגה את
+             * הקודם במקומו.
              */
+            if (loadedFor.current !== id) return
             setError(tr('הנתונים עודכנו ממכשיר אחר — נטען מחדש'))
-            void loadHousehold(activeId)
+            void loadHousehold(id)
             return
           }
           if (err instanceof ForbiddenError) {
@@ -129,17 +185,45 @@ export function useHouseholdState() {
             // המצב מהשרת, כדי שהמסך יפסיק להציג שינוי שלא נשמר
             setError(err.message)
             void refreshHouseholds()
-            void loadHousehold(activeId)
+            if (loadedFor.current === id) void loadHousehold(id)
             return
           }
           setStatus('error')
           setError((err as Error).message)
         })
-    }, 600)
-    return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current)
+        .finally(() => {
+          saving.current = false
+          const queued = saveQueued.current
+          saveQueued.current = null
+          if (queued) save(queued)
+          // גרסה של מכשיר אחר שהגיעה בזמן השמירה חיכתה לרגע הזה
+          catchUp()
+        })
+    },
+    [catchUp, loadHousehold, refreshHouseholds],
+  )
+
+  /** שמירה מושהית בכל שינוי מצב */
+  useEffect(() => {
+    if (!activeId || loadedFor.current !== activeId) return
+    // המצב הזה הגיע מהשרת ולא מהמשתמש — אין מה להחזיר לו
+    if (fromServer.current) {
+      fromServer.current = false
+      return
     }
-  }, [state, activeId])
+    const timer = setTimeout(() => {
+      // ההשהיה נגמרה, ואין עוד עריכה שממתינה. בלי האיפוס המכשיר נשאר
+      // "ממתין לשמירה" לתמיד: מהעריכה הראשונה הוא התעלם מכל כתיבה של
+      // מכשיר אחר, והשמירה הבאה שלו נדחתה ב-409 ומחקה את מה שנעשה בו
+      saveTimer.current = null
+      save(activeId)
+    }, 600)
+    saveTimer.current = timer
+    return () => {
+      clearTimeout(timer)
+      if (saveTimer.current === timer) saveTimer.current = null
+    }
+  }, [state, activeId, save])
 
   /**
    * משק הבית הפעיל יכול להיעלם מתחת לרגליים: עזיבה, הסרה על ידי הבעלים,
@@ -188,11 +272,9 @@ export function useHouseholdState() {
       // (מעבר בין בתים), זו אינה כתיבה ממכשיר אחר — הטעינה תביא אותה ממילא
       if (loadedFor.current !== activeId) return
       const incoming = Number(JSON.parse((e as MessageEvent).data)?.version ?? 0)
-      if (incoming <= version.current) return
-      // שינוי מקומי שטרם נשמר גובר; הוא ישלח בעצמו ויקבל את הגרסה החדשה
-      if (saveTimer.current) return
-      setLiveAt(Date.now())
-      void loadHousehold(activeId, true)
+      remoteVersion.current = Math.max(remoteVersion.current, incoming)
+      // עריכה שטרם נשמרה, או שמירה שעוד בדרך, גוברות; ההחלטה תיבדק שוב כשהשמירה תחזור
+      catchUp()
     })
 
     source.addEventListener('agent', (e) => {
@@ -210,7 +292,7 @@ export function useHouseholdState() {
     }
 
     return () => source?.close()
-  }, [activeId, loadHousehold])
+  }, [activeId, catchUp])
 
   /**
    * מכשיר שחוזר לפוקוס טוען מחדש. בלי זה, טלפון שנשאר פתוח מציג מצב ישן
@@ -222,7 +304,9 @@ export function useHouseholdState() {
       if (document.visibilityState !== 'visible') return
       // גם הרשימה: תפקיד שהשתנה או משק בית שהוסרנו ממנו מתעדכנים כאן
       refreshHouseholds().catch(() => {})
-      if (saveTimer.current) return // יש שינוי מקומי שטרם נשמר — לא דורסים אותו
+      // יש עריכה שטרם נשמרה או שמירה שעוד בדרך — לא דורסים אותן. הזרם החי
+      // ישלים את מה שהוחמץ כשהשמירה תחזור
+      if (saveTimer.current || saving.current) return
       void loadHousehold(activeId, true)
     }
     document.addEventListener('visibilitychange', onFocus)
