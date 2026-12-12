@@ -13,6 +13,7 @@ import { normalizeMerchant } from './lib/merchant'
 import { betterMerchantName, mergeSightings } from './lib/identity'
 import { exportState } from './lib/storage'
 import { useHouseholdState } from './lib/useHouseholdState'
+import type { SyncStatus } from './lib/sync'
 import { CategoryProvider } from './lib/categoryContext'
 import { setCycleStartDay } from './lib/cycle'
 import { addMonths } from './lib/plan'
@@ -204,9 +205,10 @@ function AppShell({
     readOnly,
     blockedAt,
     status,
-    error,
+    loadError,
+    saveFailure,
     liveAt,
-    conflictAt,
+    conflicts,
     dismissConflict,
     switchHousehold,
     createHousehold,
@@ -631,6 +633,9 @@ function AppShell({
   const effectiveDark = theme === 'dark' || (theme === 'auto' && systemDark)
   const monthIndex = months.indexOf(activeMonth)
   const activeHousehold = households.find((h) => h.id === activeId) ?? null
+  /** שם של משק בית אחר מזה שעל המסך. null כשהכוונה למה שרואים, ואין צורך לנקוב בשם */
+  const nameElsewhere = (id: string) =>
+    id === activeId ? null : (households.find((h) => h.id === id)?.name ?? null)
 
   if (status === 'loading' && !households.length) {
     return (
@@ -649,7 +654,7 @@ function AppShell({
         <div className="empty">
           <h2>{tr('אין חיבור לשרת')}</h2>
           <p>
-            {tr('לא הצלחנו להגיע ל-API של Osh.it.')}{error ? ` (${error})` : ''}
+            {tr('לא הצלחנו להגיע ל-API של Osh.it.')}{loadError ? ` (${loadError})` : ''}
             <br />
             {tr('ודאו שהשרת רץ, ונסו לרענן.')}
           </p>
@@ -824,7 +829,12 @@ function AppShell({
         )}
 
         <div className="top-actions">
-          <SyncBadge status={status} error={error} liveAt={liveAt} />
+          <SyncBadge
+            status={status}
+            loadError={loadError}
+            saveFailure={saveFailure && { message: saveFailure.message, elsewhere: nameElsewhere(saveFailure.householdId) }}
+            liveAt={liveAt}
+          />
 
           <div className="seg theme-seg" role="group" aria-label={tr('מצב תצוגה')}>
             <button className={!effectiveDark ? 'on' : ''} aria-pressed={!effectiveDark} onClick={() => setTheme('light')}>
@@ -847,7 +857,13 @@ function AppShell({
 
       <main className="main">
         {/* מפתח לכל התנגשות: הודעה שמופיעה מחדש מהבהבת ומוקראת שוב */}
-        {conflictAt > 0 && <ConflictNotice key={conflictAt} onDismiss={dismissConflict} />}
+        {conflicts.map(({ householdId, at }) => (
+          <ConflictNotice
+            key={`${householdId}-${at}`}
+            elsewhere={nameElsewhere(householdId)}
+            onDismiss={() => dismissConflict(householdId)}
+          />
+        ))}
         {inviteRejected && (
           <div className="notice warn notice-row" role="status">
             <span className="grow">{tr('קישור ההזמנה כבר לא תקף: פג תוקפו, כבר נוצל, או שבוטל. בקשו קישור חדש.')}</span>
@@ -1029,16 +1045,26 @@ function ReadOnlyNotice({ name, blockedAt }: { name: string; blockedAt: number }
 }
 
 /**
- * שמירה שנדחתה כי מכשיר אחר שמר באותו רגע. המסך כבר מציג את מה שבשרת,
- * והעריכה שנעשתה כאן אבדה — בלי הודעה היא פשוט נעלמת מול העיניים.
+ * שמירה שנדחתה כי מכשיר אחר שמר לפניה. המסך כבר מציג את מה שבשרת, ומה שנערך
+ * כאן אבד — בלי הודעה הוא פשוט נעלם מול העיניים.
+ *
+ * ‏elsewhere: השם של משק הבית, כשזה קרה באחד שכבר יצאנו ממנו. על המסך יש נתונים
+ * של בית אחר, וההודעה צריכה לומר לאן לחזור.
  */
-function ConflictNotice({ onDismiss }: { onDismiss: () => void }) {
+function ConflictNotice({ elsewhere, onDismiss }: { elsewhere: string | null; onDismiss: () => void }) {
   return (
     <div className="notice warn notice-row conflict-notice" role="alert">
-      <span className="grow">
-        <b>{tr('השינוי האחרון שלכם לא נשמר')}</b>{' · '}
-        {tr('באותו רגע נשמר שינוי ממכשיר אחר, והמסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.')}
-      </span>
+      {elsewhere === null ? (
+        <span className="grow">
+          <b>{tr('מה ששיניתם כאן לאחרונה לא נשמר')}</b>{' · '}
+          {tr('בינתיים נשמר שינוי ממכשיר אחר, והמסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.')}
+        </span>
+      ) : (
+        <span className="grow">
+          <b>{trf('מה ששיניתם לאחרונה ב"{name}" לא נשמר', { name: elsewhere })}</b>{' · '}
+          {tr('בינתיים נשמר שם שינוי ממכשיר אחר. אם עדיין צריך, חזרו לשם ועשו את השינוי שוב.')}
+        </span>
+      )}
       <button className="link-btn" onClick={onDismiss}>
         {tr('הבנתי')}
       </button>
@@ -1046,14 +1072,20 @@ function ConflictNotice({ onDismiss }: { onDismiss: () => void }) {
   )
 }
 
-/** מחוון סנכרון קטן — האפליקציה שומרת לבד, וכדאי שיהיה ברור מתי */
+/**
+ * מחוון סנכרון קטן — האפליקציה שומרת לבד, וכדאי שיהיה ברור מתי, ובעיקר מתי לא.
+ *
+ * ‏saveFailure: שמירה שנכשלת. elsewhere הוא השם של משק הבית שלה, כשהוא לא זה שעל המסך.
+ */
 function SyncBadge({
   status,
-  error,
+  loadError,
+  saveFailure,
   liveAt,
 }: {
-  status: string
-  error: string | null
+  status: SyncStatus
+  loadError: string | null
+  saveFailure: { message: string; elsewhere: string | null } | null
   liveAt: number
 }) {
   // חיווי קצר אחרי עדכון שהגיע ממכשיר אחר, כדי שהשינוי לא "יקפוץ" בלי הסבר
@@ -1065,21 +1097,35 @@ function SyncBadge({
     return () => clearTimeout(t)
   }, [liveAt])
 
-  const label: Record<string, string> = {
+  const label: Record<SyncStatus, string> = {
     loading: tr('טוען…'),
     ready: tr('נשמר'),
     saving: tr('שומר…'),
     offline: tr('אין חיבור'),
-    error: tr('שמירה נכשלה'),
+    error: tr('עוד לא נשמר'),
   }
+  // מה שלא נשמר קודם לחיווי על עדכון ממכשיר אחר: הוא היה מסתיר אותו בדיוק
+  // ברגע שחשוב לראות אותו
+  const live = flash && status === 'ready'
   // בכותרת של שורה אחת אין מקום לתווית מלאה: מצב תקין הוא נקודה בלבד,
   // ורק תקלה או שמירה פעילה מקבלות מילים
-  const quiet = status === 'ready' && !flash
-  const text = flash ? tr('עודכן ממכשיר אחר') : (label[status] ?? status)
+  const quiet = status === 'ready' && !live
+  const text = live ? tr('עודכן ממכשיר אחר') : label[status]
+
+  let title = text
+  if (status === 'offline' && loadError) title = loadError
+  if (status === 'error' && saveFailure) {
+    const { message, elsewhere } = saveFailure
+    const advice =
+      elsewhere === null
+        ? tr('מה ששיניתם נמצא רק במסך הזה, ויישלח שוב לבד. אל תסגרו את הדף עד שיישמר.')
+        : trf('מה ששיניתם ב"{name}" עוד לא נשמר, ויישלח שוב לבד. אל תסגרו את הדף עד שיישמר.', { name: elsewhere })
+    title = `${advice} (${message})`
+  }
   return (
     <span
-      className={`sync-badge ${flash ? 'live' : status} ${quiet ? 'quiet' : ''}`}
-      title={error ?? text}
+      className={`sync-badge ${live ? 'live' : status} ${quiet ? 'quiet' : ''}`}
+      title={title}
       aria-live="polite"
       aria-label={trf('מצב סנכרון: {text}', { text })}
     >

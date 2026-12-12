@@ -45,12 +45,19 @@ export const EN: Record<string, string> = {
   'נשמר': 'Saved',
   'שומר…': 'Saving…',
   'אין חיבור': 'Offline',
-  'שמירה נכשלה': 'Save failed',
+  'עוד לא נשמר': 'Not saved',
+  'מה ששיניתם נמצא רק במסך הזה, ויישלח שוב לבד. אל תסגרו את הדף עד שיישמר.':
+    'Your changes are only on this screen, and will be sent again automatically. Keep this page open until they’re saved.',
+  'מה ששיניתם ב"{name}" עוד לא נשמר, ויישלח שוב לבד. אל תסגרו את הדף עד שיישמר.':
+    'Your changes in "{name}" aren’t saved yet, and will be sent again automatically. Keep this page open until they’re saved.',
   'שמירת הנתונים נכשלה': 'Saving the data failed',
   'עודכן ממכשיר אחר': 'Updated from another device',
-  'השינוי האחרון שלכם לא נשמר': 'Your last change wasn’t saved',
-  'באותו רגע נשמר שינוי ממכשיר אחר, והמסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.':
-    'Another device saved a change at the same moment, and the screen now shows the latest data. If you still need it, make your change again.',
+  'מה ששיניתם כאן לאחרונה לא נשמר': 'Your recent changes here weren’t saved',
+  'בינתיים נשמר שינוי ממכשיר אחר, והמסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.':
+    'Another device saved a change in the meantime, and the screen now shows the latest data. If you still need them, make your changes again.',
+  'מה ששיניתם לאחרונה ב"{name}" לא נשמר': 'Your recent changes in "{name}" weren’t saved',
+  'בינתיים נשמר שם שינוי ממכשיר אחר. אם עדיין צריך, חזרו לשם ועשו את השינוי שוב.':
+    'Another device saved a change there in the meantime. If you still need them, go back there and make your changes again.',
   'הנתונים שונו ממכשיר אחר': 'Data changed on another device',
   'נדרשת התחברות': 'Sign-in required',
   'רישום ה-service worker נכשל': 'Service worker registration failed',
