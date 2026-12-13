@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { buildPlanContext, buildSpendingContext, cycleMonth, incomeKey, type ContextState } from './agentContext.js'
+import * as coverage from '../../client/src/lib/coverage'
+import type { Transaction } from '../../client/src/types'
+import { buildPlanContext, buildSpendingContext, cycleMonth, incomeKey, settledMonths, type ContextState } from './agentContext.js'
 
 /*
  * נתונים מומצאים. "חנות שקטה" היא בית עסק שקונים בו סכומים קטנים כל חודש —
@@ -83,6 +85,24 @@ describe('חודש לפי מחזור', () => {
     expect(cycleMonth('2026-09-05', 10)).toBe('2026-08')
     expect(cycleMonth('2026-09-12', 10)).toBe('2026-09')
     expect(cycleMonth('2026-01-03', 10)).toBe('2025-12')
+  })
+})
+
+describe('אילו חודשים מלאים', () => {
+  it('הכלל כתוב גם אצל הלקוח, והשניים מסכימים על אלפי צירופים', () => {
+    let seed = 11
+    const roll = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return Math.floor((seed / 2147483648) * n)
+    }
+    for (let round = 0; round < 2000; round++) {
+      const counts = new Map<string, number>()
+      for (let m = 1 + roll(6); m <= 12; m++) if (roll(6)) counts.set(`2026-${String(m).padStart(2, '0')}`, 1 + roll(roll(3) ? 12 : 4))
+      const rows = [...counts].flatMap(([month, n]) => Array.from({ length: n }, () => ({ date: `${month}-05`, chargeDate: `${month}-05` }) as Transaction))
+      const now = new Date(2026, 5 + roll(7), 13)
+      const current = `2026-${String(now.getMonth() + 1).padStart(2, '0')}`
+      expect([...settledMonths(counts, current)].sort().reverse()).toEqual(coverage.settledMonths(rows, now))
+    }
   })
 })
 
@@ -322,6 +342,20 @@ describe('יעדים, הכנסות ושינויים', () => {
     ])
     expect(plan.plannedChanges).toEqual([{ name: 'גן', from: '2027-09', currentMonthly: 3000, futureMonthly: 0 }])
     expect(JSON.stringify(plan)).not.toMatch(/secret|דנה|tx_/)
+  })
+
+  it('הכנסה שהוקלדה לחודש מסוים יוצאת רק אם החודש בין אלה שיוצאים', () => {
+    const typed = (name: string, month?: string) => ({ id: name, name, amount: 100, kind: month ? 'oneoff' : 'recurring', month })
+    const s = state({ incomes: [typed('קבועה'), typed('לפני שנה', '2025-09'), typed('באוגוסט', '2026-08'), typed('בחודש הבא', '2026-10')] })
+    expect(buildPlanContext(s).incomes.map((i) => i.name)).toEqual(['קבועה', 'באוגוסט', 'בחודש הבא'])
+  })
+})
+
+describe('כסף שעוד לא מוין', () => {
+  it('הסיכום אומר לאיזו קטגוריה נופל מה שלא מוין, בשם שהמשפחה נתנה לה', () => {
+    const categories = [...(state().categories as object[]).slice(0, 2), { id: 'misc', name: 'כל השאר', isFallback: true }]
+    expect(buildSpendingContext(state({ categories }), 1).unsorted).toBe('כל השאר')
+    expect(buildSpendingContext(state(), 1).unsorted).toBeNull()
   })
 })
 

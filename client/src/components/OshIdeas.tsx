@@ -84,7 +84,8 @@ export default function OshIdeas({ osh, state, report, isOwner, readOnly, onSetB
 function Idea({ idea, state, report, isOwner, readOnly, onSetBudget, onAskOsh }: Omit<Props, 'osh'> & { idea: OshIdea }) {
   const id = findCategory(idea.category, state)
   const category = state.categories.find((c) => c.id === id)
-  const average = category ? (report.averages[category.id] ?? 0) : 0
+  // על כסף שלא ידוע על מה הוא יצא אין סכום לחיסכון, גם כשהמודל נותן אחוז
+  const average = category && !category.isFallback ? (report.averages[category.id] ?? 0) : 0
   const saving = idea.percent ? (average * idea.percent) / 100 : 0
   const target = round(average - saving)
   const limit = state.budgets.find((b) => b.category === category?.id)?.limit ?? 0

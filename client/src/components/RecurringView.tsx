@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react'
 import type { AccountMovement, Frequency, MerchantRule, Transaction } from '../types'
-import { accountCharges, type AccountCharge } from '../lib/account'
+import { accountCharges, typedTwice, type AccountCharge } from '../lib/account'
 import { openCommitments } from '../lib/analytics'
 import { NECESSITY_LABEL } from '../lib/categories'
 import { useCategories } from '../lib/categoryContext'
 import { todayIso } from '../lib/coverage'
 import { dotted, ils, ilsExact, monthLabel, shortDate } from '../lib/format'
 import { frequencyInText } from '../lib/frequency'
-import { tr, trf } from '../lib/i18n'
+import { isolate, tr, trf } from '../lib/i18n'
 import type { MerchantFilter } from '../lib/merchants'
 import { homeKey } from '../lib/payee'
 import { byMonthlyAmount, chargeAmount, nextCharge, type MaybeRecurring, type Recurring } from '../lib/recurring'
@@ -60,6 +60,7 @@ export default function RecurringView({
   const [openedCharge, setOpenedCharge] = useState<AccountCharge | null>(null)
   const commitments = useMemo(() => openCommitments(transactions), [transactions])
   const fromAccount = useMemo(() => accountCharges(movements), [movements])
+  const alsoTyped = useMemo(() => typedTwice(fromAccount, movements, transactions), [fromAccount, movements, transactions])
 
   const open = (charge: Recurring | MaybeRecurring) => {
     const payee = payees.get(charge.merchantKey)
@@ -67,10 +68,14 @@ export default function RecurringView({
   }
   const openedKey = opened && payees.get(opened.home)?.key
 
-  const active = recurring.filter((r) => !r.ended)
-  const ended = recurring.filter((r) => r.ended)
+  // מה שהוקלד ביד ונמצא גם בבנק נספר ומוצג בשורה של הבנק
+  const own = recurring.filter((r) => !alsoTyped.has(r.merchantKey))
+  const active = own.filter((r) => !r.ended)
+  const ended = own.filter((r) => r.ended)
+  const typedAs = (c: AccountCharge) =>
+    recurring.filter((r) => alsoTyped.get(r.merchantKey) === c).map((r) => isolate(r.merchant)).join(', ')
   const monthly = (list: Recurring[]) => list.reduce((s, r) => s + r.monthlyCost, 0)
-  const optional = active.filter((r) => r.necessity === 'optional')
+  const optional = recurring.filter((r) => !r.ended && r.necessity === 'optional')
   const accountMonthly = fromAccount.reduce((s, c) => s + c.monthly, 0)
   const total = monthly(active) + accountMonthly
 
@@ -209,6 +214,9 @@ export default function RecurringView({
                 <span className="grow">
                   <bdi>{c.name}</bdi>
                   <small className="dim">{dotted(perChargeText(c.amount, c.frequency), periodText(c))}</small>
+                  {typedAs(c) && (
+                    <small className="dim">{trf('הזנתם אותו גם ביד: {name}. הוא נספר כאן פעם אחת.', { name: typedAs(c) })}</small>
+                  )}
                 </span>
                 <button className="link-btn" onClick={() => setOpenedCharge(c)}>
                   {chargeCount(c.movements.length)}

@@ -2514,6 +2514,12 @@ input.filter {
 .fold-list li:last-child { border-bottom: none; }
 .fold-list li > .grow { min-width: 160px; }
 .fold-list small { display: block; margin-top: 2px; font-size: 12.5px; }
+.unsorted-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; margin-top: 14px; }
+.unsorted-list li { border-bottom: none; border-top: 1px solid var(--border); }
+.unsorted-list li > .grow { min-width: 110px; }
+.unsorted-list bdi { font-weight: 600; overflow-wrap: anywhere; }
+.unsorted-list small .link-btn { font-size: inherit; }
+.unsorted-list select { flex: 0 0 160px; width: 160px; background: var(--surface-2); box-shadow: none; }
 .commitment .bar { flex: 0 1 180px; }
 .guess-list { margin-top: 14px; }
 
@@ -2533,7 +2539,7 @@ input.filter {
 .osh-idea-sum small { font-size: 12px; line-height: 1.45; color: var(--text-dim); }
 
 @media (max-width: 860px) {
-  .savings-top, .idea-grid { grid-template-columns: minmax(0, 1fr); }
+  .savings-top, .idea-grid, .unsorted-list { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 620px) {
   .page-action { align-items: stretch; width: 100%; }
@@ -2565,6 +2571,9 @@ input.filter {
 /* ה-28 הם רוחב החץ והרווח שלו, כדי שהסך יישב בדיוק מתחת לסכומים */
 .income-total { display: flex; justify-content: space-between; align-items: baseline; padding-block: 12px 0; padding-inline: 2px 28px; font-size: 13.5px; color: var(--text-dim); }
 .income-total b { font-family: var(--font-display); font-size: 20px; font-weight: 600; color: var(--text); }
+/* הכנסה שהותאמה לפי הסכום בלבד, והשאלה אם זה אותו כסף */
+.income-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 0 2px 13px; font-size: 13px; line-height: 1.5; }
+.income-ask > span:first-child { flex: 1 1 240px; }
 .income-body { padding: 4px 2px 14px; }
 .income-fields { border: none; margin: 0 0 14px; padding: 0; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
 .income-actions { display: flex; gap: 18px; margin-top: 10px; }

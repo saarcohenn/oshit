@@ -40,6 +40,8 @@ interface Props {
   onQueryChange: (q: string) => void
   onClearGoalFilter: () => void
   onSetMerchantRule: (merchantKey: string, patch: Partial<Omit<MerchantRule, 'merchantKey'>>) => void
+  /** שם ריק מחזיר את השם מהבנק */
+  onRename: (merchantKey: string, name: string) => void
   onSetAnnotation: (transactionId: string, patch: Partial<TxAnnotation>) => void
   onSetOneOff: (transactionId: string, oneOff: boolean) => void
   onSaveManual: (draft: ManualPaymentDraft, frequency: Frequency | undefined) => void
@@ -62,6 +64,7 @@ export default function TransactionsTable({
   onQueryChange,
   onClearGoalFilter,
   onSetMerchantRule,
+  onRename,
   onSetAnnotation,
   onSetOneOff,
   onSaveManual,
@@ -492,10 +495,7 @@ export default function TransactionsTable({
           tr('השם יחליף את השם מהבנק בכל העסקאות של בית העסק.'),
                                       t.merchant,
                                     )
-                                    if (value === null) return
-                                    onSetMerchantRule(t.merchantKey, {
-                                      alias: value.trim() || undefined,
-                                    })
+                                    if (value !== null && value.trim() !== t.merchant) onRename(t.merchantKey, value.trim())
                                   }}
                                 >{tr('✏️ שינוי')}</button>
                               </strong>

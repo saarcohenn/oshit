@@ -1,19 +1,22 @@
 import type { Budget, CategoryId, ContextNote, Frequency, Transaction } from '../types'
 import { availableMonths, transactionMonth } from './analytics'
 import type { CategoryIndex } from './categories'
-import { noteCovers, splitEvents, type EventGroup } from './contextNotes'
+import { noteCovers, repeatingRows, splitEvents, type EventGroup } from './contextNotes'
 import { settledMonths } from './coverage'
 import { findRecurring, median, type PriceRise, type Recurring, type RecurringBasis } from './recurring'
 
 /**
  * מנוע הצעות החיסכון.
  *
- * ארבעה עקרונות, וכל אחד מהם הוא תיקון למה שהטעה במסך הקודם:
+ * שישה עקרונות, וכל אחד מהם הוא תיקון למה שהטעה במסך הקודם:
  *  - הבסיס הוא ממוצע של חודשים מלאים, ולא החודש שפתוח על המסך. חודש עם 15 עסקאות
  *    נתן "47% מההוצאה החודשית".
  *  - כל עסקה נספרת בהצעה אחת לכל היותר, כך שהסכום למעלה הוא סכום שבאמת אפשר לחסוך.
  *  - כל הצעה נושאת את העסקאות שמהן היא נבנתה, כדי שאפשר יהיה לבדוק אותה.
  *  - אירוע (ספה חדשה, חתונה) אינו הרגל. הוא יוצא מהחישוב ומוצג לחוד.
+ *  - חשבון שמגיע פעם בכמה חודשים נספר לפי חלקו בחודש. ביטוח שנתי שנפל בתוך שלושת
+ *    החודשים שנבדקים נראה כמו שליש ממנו בכל חודש.
+ *  - על כסף שלא ידוע על מה הוא יצא אין הצעות. הוא מוחזר ברשימה של מה שמחכה לקטגוריה.
  *
  * כאן מחושבים מספרים בלבד. הניסוח נעשה במסך, כדי שיעבור תרגום.
  */
@@ -46,6 +49,13 @@ export interface SavingIdea {
     rise?: PriceRise
     /** תקרת התקציב שקבעתם */
     limit?: number
+    /** בכמה מהחודשים שנספרו עברתם אותה */
+    over?: number
+    months?: number
+    /** התקרה רחוקה ממה שיוצא בפועל, והחיסכון הוא רבע ולא כל הפער */
+    capped?: boolean
+    /** חלק מהסכום הוא חיובים קבועים ותשלומים, והרבע הוא רק מהשאר */
+    fixed?: boolean
     /** פעמים בחודש, בממוצע */
     visits?: number
     /** סכום ממוצע לפעם */
@@ -64,6 +74,16 @@ export interface MonthSplit {
   oneTime: number
   /** האם החודש נכנס לממוצע */
   counted: boolean
+}
+
+/** בית עסק שהכסף שלו עוד בלי קטגוריה */
+export interface UnsortedStore {
+  merchantKey: string
+  name: string
+  /** כמה יוצא עליו בחודש, בממוצע */
+  monthly: number
+  /** הקניות שמהן הסכום חושב, מהחדשה לישנה */
+  purchases: Transaction[]
 }
 
 export interface SavingsReport {
@@ -90,6 +110,8 @@ export interface SavingsReport {
    */
   oneTimeGuess: Transaction[]
   recurring: Recurring[]
+  /** בתי העסק שבקטגוריית ברירת המחדל, מהגדול לקטן. אין מה להציע עליהם עד שמסווגים אותם */
+  unsorted: UnsortedStore[]
 }
 
 /** כמה חודשים אחורה מציגים לצד ההצעות */
@@ -97,6 +119,10 @@ const HISTORY_MONTHS = 12
 const LARGE_MIN = 1000
 const LARGE_FACTOR = 3
 const SMALL_MAX = 60
+/** כמה אפשר להוריד מקטגוריה בלי לבטל בה משהו. הבטחה גדולה יותר לא מתקיימת */
+const REASONABLE_CUT = 0.25
+/** הצעה שחוסכת פחות מזה בחודש היא רעש */
+const MIN_SAVING = 10
 
 const sum = (rows: Transaction[]) => rows.reduce((s, t) => s + t.amount, 0)
 const newestFirst = (rows: Transaction[]) =>
@@ -147,15 +173,26 @@ export function buildSavings({
   const monthTotal = (list: Transaction[], month: string) => sum(list.filter((t) => transactionMonth(t) === month))
 
   const { everyday, events } = splitEvents(transactions, notes)
-  const recurring = findRecurring(everyday, frequencies)
+  const recurring = findRecurring(repeatingRows(transactions, { everyday, events }), frequencies)
   const recurringKeys = new Set(recurring.filter((r) => !r.ended).map((r) => r.merchantKey))
 
   const since = known[known.length - 1] ?? ''
   const guesses = guessOneTime(everyday.filter((t) => transactionMonth(t) >= since), everyday, recurringKeys)
   const guessed = new Set(guesses.map((t) => t.id))
   const routine = everyday.filter((t) => !guessed.has(t.id))
-  const rows = routine.filter((t) => inBasis.has(transactionMonth(t)))
   const perMonth = (total: number, divisor = months.length) => (divisor ? total / divisor : 0)
+
+  // חשבונות שלא מגיעים בכל חודש. כשהתאריכים סותרים את מה שנבחר, נספר מה שבאמת ירד
+  const spread = recurring.filter((r) => !r.ended && !r.arrives && (r.mixed || r.frequency !== 'monthly'))
+  const spreadIds = new Set(spread.flatMap((r) => r.charges.map((t) => t.id)))
+  const spreadIn = (category: CategoryId) => spread.filter((r) => r.category === category)
+  const spreadCost = (category: CategoryId) => spreadIn(category).reduce((s, r) => s + r.monthlyCost, 0)
+  /** החיובים שמראים את החשבון: אלה שבתוך החודשים, ואם אין אז האחרון */
+  const chargesShown = (r: Recurring, inside: string[]) => {
+    const shown = r.charges.filter((t) => inside.includes(transactionMonth(t)))
+    return shown.length ? shown : r.charges.slice(0, 1)
+  }
+  const rows = routine.filter((t) => inBasis.has(transactionMonth(t)) && !spreadIds.has(t.id))
 
   const ideas: SavingIdea[] = []
   const claimed = new Set<string>()
@@ -182,54 +219,69 @@ export function buildSavings({
       add({ ...base, key: `price:${r.merchantKey}`, kind: 'price', monthlySaving: r.rise.monthly })
     }
   }
+  const decisions = new Map(notes.filter((n) => n.effect === 'dismiss' && n.ref).map((n) => [n.ref!, n]))
+  /** מה שהצעות אחרות כבר חוסכות בקטגוריה. הצעה שדחיתם לא חוסכת כלום */
   const savedIn = (category: CategoryId) =>
-    ideas.filter((i) => i.category === category).reduce((s, i) => s + i.monthlySaving, 0)
+    ideas.filter((i) => i.category === category && !decisions.has(i.key)).reduce((s, i) => s + i.monthlySaving, 0)
 
   /*
    * חודש שבו אירוע מכסה את כל הקטגוריה אינו חודש של אפס הוצאות בה, אלא חודש
-   * שאין עליו תשובה. לכן הוא יוצא גם מהמכנה, ולא מוריד את הממוצע.
+   * שאין עליו תשובה. לכן הוא יוצא גם מהמכנה, ולא מוריד את הממוצע. וכך גם חודש
+   * שהקניות של האירוע ירדו בו: מי שקנה בנובמבר מחויב בדצמבר.
    */
-  const monthsFor = (category: CategoryId) =>
-    months.filter(
-      (m) => !notes.some((n) => n.effect === 'one_time' && !n.merchantKey && n.category === category && noteCovers(n, m)),
-    )
-  const averages = Object.fromEntries(
-    cats.list.map(({ id }) => {
-      const counted = monthsFor(id)
-      const mine = rows.filter((t) => t.category === id && counted.includes(transactionMonth(t)))
-      return [id, perMonth(sum(mine), counted.length)]
-    }),
-  )
+  const monthsFor = (category: CategoryId) => {
+    const whole = (note: ContextNote) => !note.merchantKey && note.category === category
+    const told = notes.filter((n) => n.effect === 'one_time' && whole(n))
+    const charged = new Set(events.flatMap((e) => (e.note && whole(e.note) ? e.transactions.map(transactionMonth) : [])))
+    return months.filter((m) => !charged.has(m) && !told.some((n) => noteCovers(n, m)))
+  }
+  const averageOf = (category: CategoryId) => {
+    const counted = monthsFor(category)
+    const mine = rows.filter((t) => t.category === category && counted.includes(transactionMonth(t)))
+    return perMonth(sum(mine), counted.length) + spreadCost(category)
+  }
+  const averages = Object.fromEntries(cats.list.map(({ id }) => [id, averageOf(id)]))
 
-  /* ---------- חריגה קבועה מתקציב: המספר הוא של המשתמש, לא שלנו ---------- */
+  /*
+   * חריגה קבועה מתקציב. חודש אחד יקר מושך את הממוצע מעל התקרה גם כשבשאר עומדים בה,
+   * ולכן נדרש רוב של החודשים, והסכום הוא של החודש האמצעי. ותקרה שרחוקה ממה שיוצא
+   * בפועל היא לרוב תקציב שלא עודכן, ולא כסף שאפשר להפסיק להוציא. לצמצם אפשר רק קניות:
+   * ארנונה וביטוח לא יורדים ברבע, ותשלום שכבר נפרס ירד בכל מקרה.
+   */
   const overBudget = new Set<CategoryId>()
   for (const { category, limit } of budgets) {
+    const cat = cats.list.find((c) => c.id === category)
     const counted = monthsFor(category)
-    if (!(limit > 0) || !counted.length || !cats.list.some((c) => c.id === category)) continue
+    if (!cat || cat.isFallback || !(limit > 0) || !counted.length) continue
     const all = rows.filter((t) => t.category === category && counted.includes(transactionMonth(t)))
-    const average = perMonth(sum(all), counted.length)
-    const saving = average - limit - savedIn(category)
-    if (saving < 50 || saving < limit * 0.05) continue
+    const bills = spreadIn(category).flatMap((r) => chargesShown(r, counted))
+    const totals = counted.map((m) => monthTotal(all, m) + spreadCost(category))
+    const over = totals.filter((total) => total > limit).length
+    if (over <= counted.length / 2) continue
+    const typical = median(totals)
+    const gap = typical - limit - savedIn(category)
+    const loose = all.filter((t) => !claimed.has(t.id) && !t.installment)
+    const most = median(counted.map((m) => monthTotal(loose, m))) * REASONABLE_CUT
+    if (gap < 50 || gap < limit * 0.05 || most < MIN_SAVING) continue
     overBudget.add(category)
-    const evidence = all.filter((t) => !claimed.has(t.id))
     for (const t of rows) if (t.category === category) claimed.add(t.id)
     add({
       key: `budget:${category}`,
       kind: 'budget',
-      name: cats.byId(category).name,
-      emoji: cats.byId(category).emoji,
+      name: cat.name,
+      emoji: cat.emoji,
       category,
-      monthlyCost: average,
-      monthlySaving: saving,
-      evidence: newestFirst(evidence.length ? evidence : all),
-      facts: { limit },
+      monthlyCost: typical,
+      monthlySaving: Math.min(gap, most),
+      evidence: newestFirst([...all, ...bills]),
+      facts: { limit, over, months: counted.length, capped: gap > most, fixed: loose.length < all.length || bills.length > 0 },
     })
   }
 
   /* ---------- הרגלים: קטגוריות מותרות שחוזרות חודש אחרי חודש ---------- */
   for (const cat of cats.list) {
     if (cat.necessity !== 'optional' && !rows.some((t) => t.category === cat.id && t.necessity === 'optional')) continue
-    if (overBudget.has(cat.id)) continue
+    if (cat.isFallback || overBudget.has(cat.id)) continue
     const counted = monthsFor(cat.id)
     const mine = rows.filter(
       (t) =>
@@ -256,7 +308,7 @@ export function buildSavings({
       emoji: cat.emoji,
       category: cat.id,
       monthlyCost: average,
-      monthlySaving: cut ? cut * ticket : average * 0.25,
+      monthlySaving: cut ? cut * ticket : average * REASONABLE_CUT,
       evidence: newestFirst(mine),
       facts: { visits, ticket, cut },
     })
@@ -281,8 +333,20 @@ export function buildSavings({
     })
   }
 
-  const decisions = new Map(notes.filter((n) => n.effect === 'dismiss' && n.ref).map((n) => [n.ref!, n]))
-  const sorted = ideas.filter((i) => i.monthlySaving >= 10).sort((a, b) => b.monthlySaving - a.monthlySaving)
+  /* ---------- כסף בלי קטגוריה ---------- */
+  const unsorted = new Map<string, Pick<UnsortedStore, 'monthly' | 'purchases'>>()
+  const addUnsorted = (purchases: Transaction[], monthly: number) => {
+    const [{ merchantKey, category }] = purchases
+    if (!cats.byId(category).isFallback) return
+    const store = unsorted.get(merchantKey) ?? { monthly: 0, purchases: [] }
+    store.monthly += monthly
+    store.purchases.push(...purchases)
+    unsorted.set(merchantKey, store)
+  }
+  for (const t of rows) addUnsorted([t], perMonth(t.amount))
+  for (const r of spread) addUnsorted(chargesShown(r, months), r.monthlyCost)
+
+  const sorted = ideas.filter((i) => i.monthlySaving >= MIN_SAVING).sort((a, b) => b.monthlySaving - a.monthlySaving)
   const active = sorted.filter((i) => !decisions.has(i.key))
   const monthlySaving = active.reduce((s, i) => s + i.monthlySaving, 0)
 
@@ -295,7 +359,7 @@ export function buildSavings({
       return { month, everyday: kept, oneTime: monthTotal(transactions, month) - kept, counted: inBasis.has(month) }
     }),
     averages,
-    monthlyAverage: perMonth(sum(rows)),
+    monthlyAverage: [...new Set([...rows, ...spread].map((x) => x.category))].reduce((s, c) => s + averageOf(c), 0),
     ideas: active,
     dismissed: sorted.filter((i) => decisions.has(i.key)).map((idea) => ({ idea, note: decisions.get(idea.key)! })),
     monthlySaving,
@@ -303,5 +367,14 @@ export function buildSavings({
     events,
     oneTimeGuess: guesses.filter((t) => transactionMonth(t) >= basisStart),
     recurring,
+    unsorted: [...unsorted]
+      .map(([merchantKey, { monthly, purchases }]) => ({
+        merchantKey,
+        name: purchases[0].merchant,
+        monthly,
+        purchases: newestFirst(purchases),
+      }))
+      .filter((s) => s.monthly > 0)
+      .sort((a, b) => b.monthly - a.monthly),
   }
 }

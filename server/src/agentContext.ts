@@ -175,14 +175,22 @@ const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.pars
  * החודשים המלאים שכבר קרו — כמו settledMonths ב-client/src/lib/coverage.ts.
  *
  * קובץ כרטיס של היום כבר מכיל קניות שיחויבו רק בחודש הבא. בלי הבדיקה הזו החודש הבא
- * נחשב ל"אחרון", כל תקציב נראה בו ריק וכל קטגוריה נראית כאילו ירדה.
+ * נחשב ל"אחרון", כל תקציב נראה בו ריק וכל קטגוריה נראית כאילו ירדה. החודש הראשון נבדק
+ * באותו אופן, כי הקובץ מתחיל לרוב באמצע חודש חיוב.
  */
-function settledMonths(counts: Map<string, number>, current: string): Set<string> {
+export function settledMonths(counts: Map<string, number>, current: string): Set<string> {
   const most = Math.max(0, ...counts.values())
+  const earliest = [...counts.keys()].sort()[0]
   const full = [...counts].filter(([, n]) => n >= most * 0.3)
-  const past = full.filter(([month]) => month < current).map(([, n]) => n).sort((a, b) => a - b)
-  const typical = past[Math.floor(past.length / 2)] ?? 0
-  return new Set(full.filter(([month, n]) => month < current || (month === current && n >= typical * 0.7)).map(([month]) => month))
+  const usual = (list: Array<[string, number]>) => {
+    const sorted = list.map(([, n]) => n).sort((a, b) => a - b)
+    return (sorted[Math.floor(sorted.length / 2)] ?? 0) * 0.7
+  }
+  const past = full.filter(([month]) => month < current)
+  const later = past.filter(([month]) => month !== earliest)
+  const whole = later.length ? past.filter(([month, n]) => month !== earliest || n >= usual(later)) : past
+  const running = full.filter(([month, n]) => month === current && n >= usual(whole))
+  return new Set([...whole, ...running].map(([month]) => month))
 }
 
 /** היום לפי השעון המקומי, לא לפי UTC */
@@ -194,6 +202,8 @@ export interface SpendingContext {
   cycleStartDay: number
   /** החודש המלא האחרון. התקציבים מחושבים עליו */
   latestMonth: string | null
+  /** הקטגוריה שאליה נופל כל בית עסק שעוד לא מוין. מה שיש בה הוא לא סוג של הוצאה */
+  unsorted: string | null
   months: Array<{
     month: string
     /** חודש שעוד מצטבר, או שחסר בו קובץ. אין מה להשוות אליו */
@@ -241,11 +251,19 @@ function asShown(state: ContextState): { txs: Tx[]; notes: Note[] } {
   }
 }
 
+/** החודשים שיוצאים: האחרונים שיש בהם נתון, מהישן לחדש */
+function windowOf(txs: Tx[], movements: Movement[], cycleStartDay: number): string[] {
+  const months = new Set([
+    ...txs.map((t) => cycleMonth(t.chargeDate || t.date, cycleStartDay)),
+    ...movements.filter((m) => !m.pending).map((m) => cycleMonth(m.date, cycleStartDay)),
+  ])
+  return [...months].sort().slice(-WINDOW_MONTHS)
+}
+
 export function buildSpendingContext(state: ContextState, version: number, now = new Date()): SpendingContext {
   const cycleStartDay = state.settings?.cycleStartDay || 1
-  const names = new Map(
-    (state.categories as Array<{ id: string; name: string }>).map((c) => [c.id, c.name]),
-  )
+  const categories = state.categories as Array<{ id: string; name: string; isFallback?: boolean }>
+  const names = new Map(categories.map((c) => [c.id, c.name]))
   const categoryName = (id: string) => names.get(id) ?? id
   const { txs, notes } = asShown(state)
   const monthOf = (t: Tx) => cycleMonth(t.chargeDate || t.date, cycleStartDay)
@@ -254,13 +272,7 @@ export function buildSpendingContext(state: ContextState, version: number, now =
   const events = notes.filter((n) => n.effect === 'one_time')
   const isEvent = (t: Tx) => !!t.oneOff || events.some((n) => noteMatches(n, t, monthOf(t)))
 
-  const allMonths = [
-    ...new Set([
-      ...txs.map(monthOf),
-      ...movements.filter((m) => !m.pending).map((m) => cycleMonth(m.date, cycleStartDay)),
-    ]),
-  ].sort()
-  const window = allMonths.slice(-WINDOW_MONTHS)
+  const window = windowOf(txs, movements, cycleStartDay)
   const counts = new Map<string, number>()
   for (const t of txs) counts.set(monthOf(t), (counts.get(monthOf(t)) ?? 0) + 1)
   const current = cycleMonth(localDate(now), cycleStartDay)
@@ -407,7 +419,8 @@ export function buildSpendingContext(state: ContextState, version: number, now =
     .filter((k) => k.category || k.reason)
     .slice(0, MAX_NOTES)
 
-  return { version, cycleStartDay, latestMonth, months, budgets, flagged, reconciliation, context, keep }
+  const unsorted = categories.find((c) => c.isFallback)?.name ?? null
+  return { version, cycleStartDay, latestMonth, unsorted, months, budgets, flagged, reconciliation, context, keep }
 }
 
 export interface PlanContext {
@@ -419,9 +432,11 @@ export interface PlanContext {
 /**
  * יעדים, הכנסות ושינויים מתוכננים. יוצאים רק כשהבעלים הדליק את השיתוף במסך
  * השיחה — השער עצמו ב-osh.ts, וכאן רק הצורה: בלי מזהים ובלי שם של בן הבית.
+ * הכנסה שהוקלדה לחודש ישן לא יוצאת, כמו שההוצאות של אותו חודש לא יוצאות.
  */
 export function buildPlanContext(state: ContextState): PlanContext {
   const { txs } = asShown(state)
+  const since = windowOf(txs, state.accountMovements as Movement[], state.settings?.cycleStartDay || 1)[0] ?? ''
   const assigned = (id: string) => (state.annotations?.[id] as { goalId?: string } | undefined)?.goalId
   return {
     goals: ((state.goals ?? []) as Goal[])
@@ -442,12 +457,9 @@ export function buildPlanContext(state: ContextState): PlanContext {
           due: g.targetDate ?? g.targetMonth ?? null,
         }
       }),
-    incomes: ((state.incomes ?? []) as Array<{ name: string; amount: number; kind: string; month?: string }>).map((i) => ({
-      name: i.name,
-      amount: round(i.amount),
-      kind: i.kind,
-      month: i.month ?? null,
-    })),
+    incomes: ((state.incomes ?? []) as Array<{ name: string; amount: number; kind: string; month?: string }>)
+      .filter((i) => !i.month || i.month >= since)
+      .map((i) => ({ name: i.name, amount: round(i.amount), kind: i.kind, month: i.month ?? null })),
     plannedChanges: (
       (state.plannedChanges ?? []) as Array<{ name: string; fromMonth: string; currentMonthly: number; futureMonthly: number }>
     ).map((c) => ({

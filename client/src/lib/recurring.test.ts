@@ -126,6 +126,35 @@ describe('מה שכן קבוע', () => {
   })
 })
 
+describe('כמה חיובים אצל ספק אחד', () => {
+  const months = ['06', '07', '08', '09', '10', '11']
+  const every = (day: string, amounts: number | number[], category = 'insurance') =>
+    months.map((m, i) => tx('ספק לדוגמה', `2026-${m}-${day}`, Array.isArray(amounts) ? amounts[i] : amounts, { category }))
+  const cost = (...rows: Transaction[][]) => {
+    const found = findRecurring([...rows.flat(), tx('סופר', '2026-12-08', 333, { category: 'groceries' })])
+    return found.filter((r) => !r.ended).reduce((s, r) => s + r.monthlyCost, 0)
+  }
+
+  it('שני קווים זהים ביום אחד, ולצדם שירות במחיר אחר: כולם נספרים', () => {
+    expect(cost(every('05', 39.9), every('05', 39.9), every('05', 99.9))).toBeCloseTo(179.7)
+  })
+
+  it('סכום קבוע ולידו סכום שמשתנה, גם כשהשינוי גדול', () => {
+    expect(cost(every('02', 85), every('18', [210, 232, 248, 260, 241, 255]))).toBeCloseTo(326)
+    expect(cost(every('12', 65), every('12', [150, 180, 320, 560, 610, 400]))).toBeCloseTo(435)
+  })
+
+  it('קו אחד מתוך שניים שהתייקר', () => {
+    expect(cost(every('05', 39.9), every('05', [39.9, 39.9, 39.9, 49.9, 49.9, 49.9]))).toBeCloseTo(89.8)
+  })
+
+  it('תשלום מזדמן לצד החיוב הקבוע אינו חיוב קבוע', () => {
+    const once = (date: string, amount: number) => tx('ספק לדוגמה', date, amount, { category: 'insurance' })
+    expect(cost(every('04', 85), [once('2026-10-20', 400), once('2026-11-21', 450)])).toBeCloseTo(85)
+    expect(cost(every('04', 85), [once('2026-08-11', 1900)])).toBeCloseTo(85)
+  })
+})
+
 describe('מה שמגיע פעם בחודשיים', () => {
   const tax = { category: 'housing', necessity: 'mandatory' } as const
   /** חיוב כל חודשיים, מאפריל 2025 ועד אוקטובר 2026 */
@@ -252,6 +281,34 @@ describe('מה שהמשתמש אמר קודם לכול', () => {
 
   it('חד-פעמי יוצא מהרשימה גם כשהדפוס ברור', () => {
     expect(findRecurring(rows, { Netflix: 'oneoff' })).toEqual([])
+  })
+
+  it('תדירות שנבחרה לא מקפיאה את המחיר הישן, ולא מונה שירות שהופסק', () => {
+    const gym = ['06', '07', '08', '09', '10', '11'].map((m, i) => tx('מועדון', `2026-${m}-01`, i < 3 ? 199 : 239, { category: 'health' }))
+    const [raised] = findRecurring(gym, { מועדון: 'monthly' })
+    expect(raised).toMatchObject({ basis: 'user', rise: { from: 199, to: 239 } })
+    expect(raised.monthlyCost).toBeCloseTo(239)
+
+    const tv = ['06', '07', '08'].map((m) => tx('ספק', `2026-${m}-05`, 120, { category: 'communication' }))
+    const net = ['06', '07', '08', '09', '10', '11'].map((m) => tx('ספק', `2026-${m}-05`, 99.9, { category: 'communication' }))
+    expect(findRecurring([...tv, ...net], { ספק: 'monthly' })[0].monthlyCost).toBeCloseTo(99.9)
+  })
+
+  it('הוראת קבע בשני סכומים שונים: המרווח ביניהם קובע כל כמה זמן', () => {
+    const order = { kind: 'הוראת קבע', category: 'utilities' } as const
+    const [found] = findRecurring([tx('תאגיד המים', '2026-09-17', 540, order), tx('תאגיד המים', '2026-11-17', 690, order)])
+    expect(found).toMatchObject({ basis: 'standing_order', frequency: 'bimonthly' })
+    expect(found.monthlyCost).toBeCloseTo(307.5)
+  })
+
+  it('תשלום שהפסיקו להקליד נחשב כמי שהופסק, גם כשסומן חודשי', () => {
+    const card = ['01', '02', '03', '04', '05', '06', '07', '08'].map((m) => tx('סופר', `2026-${m}-20`, 300 + Number(m), { category: 'groceries' }))
+    const typed = ['01', '02', '03', '04'].map((m) => tx('חוג ציור', `2026-${m}-05`, 320, { category: 'kids', manual: true, card: 'תשלום ידני' }))
+    const ended = (rows: Transaction[]) => findRecurring(rows, { 'חוג ציור': 'monthly' }).find((r) => r.merchant === 'חוג ציור')!.ended
+    expect(ended([...card, ...typed])).toBe(true)
+    // מי שמאחר להקליד לא נחשב כמי שהפסיק, וגם לא כשאין קובץ חדש להשוות אליו
+    expect(ended([...card.slice(0, 6), ...typed])).toBe(false)
+    expect(ended(typed)).toBe(false)
   })
 
   it('תדירות שנבחרה מספיקה גם עם חיוב אחד', () => {

@@ -12,13 +12,13 @@ import type {
 } from './types'
 import type { ManualPaymentDraft } from './components/ManualPaymentForm'
 import { normalizeMerchant } from './lib/merchant'
-import { betterMerchantName, mergeSightings } from './lib/identity'
+import { mergeImport, type ImportSummary } from './lib/mergeImport'
 import { exportState } from './lib/storage'
 import { useHouseholdState } from './lib/useHouseholdState'
 import type { SyncStatus } from './lib/sync'
 import { CategoryProvider } from './lib/categoryContext'
 import { cycleMonth, setCycleStartDay } from './lib/cycle'
-import { splitEvents } from './lib/contextNotes'
+import { repeatingRows, splitEvents } from './lib/contextNotes'
 import { directExpenses, readIncome } from './lib/income'
 import type { MerchantFilter } from './lib/merchants'
 import {
@@ -29,6 +29,7 @@ import {
   joinStores,
   notesOnPayees,
   splitNames,
+  storeNamed,
   withStoreRule,
   type Payee,
 } from './lib/payee'
@@ -116,17 +117,6 @@ const SETUP_TABS: TabDef[] = [
 ]
 
 const ALL_TABS: TabDef[] = [...VIEW_TABS, ...SETUP_TABS]
-
-/** תוצאת מיזוג של קובץ אחד לתוך הנתונים הקיימים */
-export interface ImportSummary {
-  added: number
-  updated: number
-  unchanged: number
-  /** כבר היו במערכת, אך הגיעו הפעם ממקור אחר — נמנעה ספירה כפולה */
-  alsoSeen: number
-  /** סכום העסקאות החדשות בלבד */
-  newTotal: number
-}
 
 /** תוצאת ייבוא של קובץ עובר ושב */
 export interface MovementImportSummary {
@@ -321,9 +311,9 @@ function AppShell({
    * השגרה: קנייה שסומנה כחד-פעמית לא הופכת בית עסק לקבוע.
    */
   const { recurring, maybe, detected } = useMemo(() => {
-    const { everyday } = splitEvents(transactions, contextNotes)
-    const recurring = findRecurring(everyday, frequencies)
-    const maybe = findMaybeRecurring(everyday, recurring, frequencies)
+    const rows = repeatingRows(transactions, splitEvents(transactions, contextNotes))
+    const recurring = findRecurring(rows, frequencies)
+    const maybe = findMaybeRecurring(rows, recurring, frequencies)
     const detected: Record<string, Recurring> = {}
     for (const r of recurring) if (!r.ended) detected[r.merchantKey] = r
     return { recurring, maybe, detected }
@@ -385,35 +375,9 @@ function AppShell({
     ])
   }
 
-  /**
-   * ממזג קובץ חדש לתוך הנתונים הקיימים ומדווח מה בדיוק קרה.
-   * הזיהוי נעשה לפי מזהה העסקה, ולכן ייבוא של אותו חודש שוב יזהה
-   * רק את מה שהתווסף מאז, וכן יעדכן עסקאות שקיבלו בינתיים סכום או תאריך חיוב סופי.
-   *
-   * ‏null כשהקובץ לא נקלט, כי משק הבית שממנו התחיל הייבוא כבר לא על המסך.
-   */
+  /** ‏null כשהקובץ לא נקלט, כי משק הבית שממנו התחיל הייבוא כבר לא על המסך */
   function importTransactions(incoming: Transaction[], fileName: string): ImportSummary | null {
-    const existing = new Map(stateRef.current.transactions.map((t) => [t.id, t]))
-    const summary: ImportSummary = { added: 0, updated: 0, unchanged: 0, alsoSeen: 0, newTotal: 0 }
-
-    for (const t of incoming) {
-      const prev = existing.get(t.id)
-      if (!prev) {
-        summary.added++
-        summary.newTotal += t.amount
-      } else if (
-        prev.amount !== t.amount ||
-        prev.chargeDate !== t.chargeDate ||
-        prev.category !== t.category
-      ) {
-        summary.updated++
-      } else {
-        summary.unchanged++
-        // כבר הייתה, אבל מקובץ אחר — זה מה שמונע ספירה כפולה בין מקורות
-        const from = t.sightings?.[0]?.file
-        if (from && !(prev.sightings ?? []).some((s) => s.file === from)) summary.alsoSeen++
-      }
-    }
+    const { summary } = mergeImport(stateRef.current, incoming)
 
     /*
      * קופצים לחודש העדכני שהקובץ הביא.
@@ -424,34 +388,13 @@ function AppShell({
      */
     const newest = defaultMonth(incoming)
 
-    const taken = setState((prev) => {
-      const byId = new Map(prev.transactions.map((t) => [t.id, t]))
-      for (const t of incoming) {
-        const existing = byId.get(t.id)
-        // עסקה שכבר קיימת אינה נדרסת: המקורות נצברים, והשם הארוך יותר מנצח
-        // (הבנק מקצר ל-14 תווים, ולכן מקור אחר כמעט תמיד מדויק יותר).
-        // סימון חד-פעמי ושיוך לאדם נעשו ביד, ולא קיימים באף קובץ
-        byId.set(
-          t.id,
-          existing
-            ? {
-                ...t,
-                merchant: betterMerchantName(existing.merchant, t.merchant),
-                sightings: mergeSightings(existing.sightings, t.sightings),
-                oneOff: existing.oneOff,
-                person: existing.person,
-              }
-            : t,
-        )
-      }
-      return {
-        ...prev,
-        transactions: [...byId.values()],
-        importedFiles: prev.importedFiles.includes(fileName)
-          ? prev.importedFiles
-          : [...prev.importedFiles, fileName],
-      }
-    })
+    const taken = setState((prev) => ({
+      ...prev,
+      ...mergeImport(prev, incoming).merged,
+      importedFiles: prev.importedFiles.includes(fileName)
+        ? prev.importedFiles
+        : [...prev.importedFiles, fileName],
+    }))
     noteImport(fileName, taken)
     if (!taken) return null
     if (newest) setMonth(newest)
@@ -542,6 +485,7 @@ function AppShell({
     const merchantKey = normalizeMerchant(draft.merchant)
     setState((prev) => {
       const id = draft.id ?? `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+      const was = prev.transactions.find((t) => t.id === id)
       const tx: Transaction = {
         id,
         card: draft.paidVia ? `דרך ${draft.paidVia}` : 'תשלום ידני',
@@ -559,17 +503,21 @@ function AppShell({
         source: 'ידני',
         manual: true,
         paidVia: draft.paidVia || undefined,
+        // לא בטופס, ולכן עריכה לא מוחקת אותם
+        oneOff: was?.oneOff,
+        person: was?.person,
       }
+      const transactions = was ? prev.transactions.map((t) => (t.id === id ? tx : t)) : [...prev.transactions, tx]
 
-      const existingIdx = prev.transactions.findIndex((t) => t.id === id)
-      const transactions =
-        existingIdx >= 0
-          ? prev.transactions.map((t) => (t.id === id ? tx : t))
-          : [...prev.transactions, tx]
-
-      // התדירות נשמרת ברמת בית העסק כדי שתחול גם על החיובים הבאים שלו
+      /*
+       * התדירות נשמרת ברמת בית העסק כדי שתחול גם על החיובים הבאים שלו. היא נכתבת רק
+       * כשבחרו אותה בטופס, או כשלבית העסק עוד אין אחת: תשלום נוסף לבית עסק מוכר,
+       * שבו לא בחרו כלום, לא מוחק את מה שכבר נקבע לו.
+       */
       const payees = groupPayees(transactions, prev.merchantRules)
-      const merchantRules = withStoreRule(prev.merchantRules, payees, merchantKey, { frequency })
+      const before = was && groupPayees(prev.transactions, prev.merchantRules).get(was.merchantKey)?.rule.frequency
+      const chosen = frequency !== before || (frequency && !payees.get(merchantKey)?.rule.frequency)
+      const merchantRules = chosen ? withStoreRule(prev.merchantRules, payees, merchantKey, { frequency }) : prev.merchantRules
 
       const annotations = { ...prev.annotations }
       if (draft.note) annotations[id] = { ...(annotations[id] ?? {}), note: draft.note }
@@ -610,6 +558,22 @@ function AppShell({
 
   function setMerchantRule(merchantKey: string, patch: Partial<Omit<MerchantRule, 'merchantKey'>>) {
     changeStores((rules, payees) => withStoreRule(rules, payees, merchantKey, patch))
+  }
+
+  /** שם לבית עסק, מתוך עסקה אחת שלו. שם שכבר תפוס מאחד את שניהם, ולכן שואלים קודם */
+  function renameStore(merchantKey: string, name: string) {
+    const payee = payees.get(merchantKey)
+    const other = name ? storeNamed(payees, name, payee) : undefined
+    if (
+      other &&
+      !confirm(
+        trf('כבר יש בית עסק בשם "{name}". לאחד ביניהם? הקניות של שניהם ייספרו יחד, לפי הקטגוריה והתדירות שלו.', {
+          name: other.name,
+        }),
+      )
+    )
+      return
+    setMerchantRule(merchantKey, { alias: name || undefined })
   }
 
   function setBudget(category: CategoryId, limit: number) {
@@ -1091,6 +1055,7 @@ function AppShell({
                 transactions={transactions}
                 month={activeMonth}
                 budgets={state.budgets}
+                frequencies={frequencies}
                 notes={notes}
                 onSetBudget={setBudget}
               />
@@ -1202,6 +1167,7 @@ function AppShell({
                 onQueryChange={setQuery}
                 onClearGoalFilter={() => setGoalFilter(null)}
                 onSetMerchantRule={setMerchantRule}
+                onRename={renameStore}
                 onSetAnnotation={setAnnotation}
                 onSetOneOff={setTransactionOneOff}
                 onSaveManual={saveManualPayment}

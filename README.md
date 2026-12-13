@@ -251,6 +251,11 @@ simply renders in Hebrew instead of showing a broken key.
   fails when the two drift.
 - **One-time events stay in their month** but out of averages, budget suggestions and savings
   ideas, so a sofa does not turn into a shopping habit.
+- **A savings idea never rests on a guess.** Money with no category gets no ideas; the page lists
+  the biggest stores that still need one. Going over budget counts only when it happens in most
+  months, and a limit far below what you spend is treated as an old limit, not as money to save.
+- **Income is counted once.** It comes from the current-account file. An amount you typed is
+  matched to the credit it describes, and when only the amount fits, the app asks.
 - **Duplicate detection** keys on card, merchant, date, currency and instalment number —
   deliberately not on the charge date, which changes between files.
 - **CAL instalment rows carry no charge date**, and a ten-payment purchase appears as ten

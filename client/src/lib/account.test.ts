@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AccountMovement } from '../types'
-import { accountCharges } from './account'
+import type { AccountMovement, Transaction } from '../types'
+import { accountCharges, typedTwice } from './account'
 
 let next = 0
 /** תנועת חשבון מומצאת */
@@ -74,6 +74,70 @@ describe('חיובים שיורדים ישירות מהחשבון', () => {
     expect(accountCharges([...span, ...twice('10', 250, 900)])).toEqual([])
     // ספטמבר ונובמבר, בלי אוקטובר
     expect(accountCharges([...span, ...twice('09', 250, 250)])).toEqual([])
+  })
+})
+
+describe('אותו תיאור על כמה חשבונות', () => {
+  it('העברות לאנשים שונים בסכומים שונים אינן חיוב קבוע', () => {
+    const to = (numbers: string[]) => [
+      mv('2026-09-07', `העברה לחשבון ${numbers[0]}`, -900),
+      mv('2026-10-11', `העברה לחשבון ${numbers[1]}`, -2500),
+      mv('2026-11-20', `העברה לחשבון ${numbers[2]}`, -400),
+    ]
+    expect(accountCharges([...span, ...to(['12-345-67', '10-222-33', '20-111-44'])])).toEqual([])
+    // גם כשהבנק לא כותב למי: הסכומים שונים, ולכן אלה לא אותו דבר
+    expect(accountCharges([...span, ...monthly('העברה ב BIT', '12', [-120, -480, -60])])).toEqual([])
+    // אותו סכום בכל חודש הוא התחייבות, גם כשהיא יוצאת בהעברה
+    expect(accountCharges([...span, ...monthly('העברה לחשבון 12-345-67', '02', [-5200, -5200, -5200])])).toMatchObject([{ monthly: 5200 }])
+  })
+
+  it('ביטוח הוא לא ביט: חיוב שהסכום שלו זז נשאר קבוע', () => {
+    expect(accountCharges([...span, ...monthly('ביטוח לדוגמה', '12', [-300, -420, -350])])).toMatchObject([{ monthly: 350 }])
+  })
+
+  it('שתי הלוואות באותו תיאור: כשאחת נגמרת, נשארת רק השנייה', () => {
+    const loan = (n: string, amount: number, months: string[]) => months.map((m) => mv(`2026-${m}-05`, `החזר הלוואה ${n}`, -amount))
+    const both = [...loan('1234567', 1200, ['09', '10']), ...loan('7654321', 800, ['09', '10', '11'])]
+    expect(accountCharges([mv('2026-08-01', 'זיכוי', 1), ...span, ...loan('1234567', 1200, ['08']), ...loan('7654321', 800, ['08']), ...both])).toMatchObject([
+      { name: 'החזר הלוואה 7654321', monthly: 800 },
+    ])
+  })
+
+  it('חיוב שהסכום וגם האסמכתא שלו משתנים נשאר חיוב אחד', () => {
+    const rows = [120, 180, 150].map((amount, i) => mv(`2026-${['09', '10', '11'][i]}-08`, `ספק סלולר ${1111111 * (i + 1)}`, -amount))
+    expect(accountCharges([...span, ...rows])).toMatchObject([{ monthly: 150 }])
+  })
+})
+
+describe('קובץ שנגמר רגע לפני החיוב', () => {
+  it('שכירות שיורדת ב-30 לא נעלמת מקובץ שיוצא ב-26', () => {
+    const rows = [mv('2026-08-01', 'זיכוי', 1), ...['08', '09', '10'].map((m) => mv(`2026-${m}-30`, 'שכירות', -5200)), mv('2026-11-26', 'זיכוי', 1)]
+    expect(accountCharges(rows)).toMatchObject([{ monthly: 5200 }])
+    // אחרי שהמועד עבר, היא באמת הפסיקה
+    expect(accountCharges([...rows, mv('2026-12-31', 'זיכוי', 1)])).toEqual([])
+  })
+})
+
+describe('תשלום שהוקלד ביד ונמצא גם בבנק', () => {
+  const typed = (merchantKey: string, months: string[], amount: number, patch: Partial<Transaction> = {}) =>
+    months.map((m) => ({ id: `t${next++}`, merchantKey, date: `2026-${m}-01`, chargeDate: `2026-${m}-01`, amount, manual: true, ...patch }) as Transaction)
+  const rows = [...span, ...monthly('הוראת קבע שכר דירה', '02', [-5200, -5200, -5200])]
+  const charges = accountCharges(rows)
+  const twice = (list: Transaction[]) => [...typedTwice(charges, rows, list).keys()]
+
+  it('אותו חיוב, גם כשההקלדה הפסיקה באמצע', () => {
+    expect(twice(typed('שכר דירה', ['09', '10', '11'], 5200))).toEqual(['שכר דירה'])
+    expect(twice(typed('שכר דירה', ['07', '08', '09'], 5200))).toEqual(['שכר דירה'])
+  })
+
+  it('סכום אחר, חודש שהבנק לא מכסה ותשלום בכרטיס הם לא אותו חיוב', () => {
+    expect(twice(typed('שכר דירה', ['09', '10', '11'], 3000))).toEqual([])
+    expect(twice(typed('שכר דירה', ['07', '08'], 5200))).toEqual([])
+    expect(twice([...typed('חוג', ['09'], 5200), ...typed('חוג', ['10', '11'], 5200, { manual: undefined })])).toEqual([])
+  })
+
+  it('סכום שזהה במקרה בחודש אחד לא מסתיר תשלום אחר', () => {
+    expect(twice([...typed('מטפלת', ['09'], 5200), ...typed('מטפלת', ['10', '11', '11'], 3100)])).toEqual([])
   })
 })
 

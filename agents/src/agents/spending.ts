@@ -11,6 +11,8 @@ import type { AgentTool } from '../claude.js'
 export interface SpendingContext {
   version: number
   latestMonth: string | null
+  /** שם הקטגוריה של מה שעוד לא מוין */
+  unsorted?: string | null
   months: unknown[]
   budgets: unknown[]
   flagged: unknown[]
@@ -31,7 +33,7 @@ export function spendingTools(context: () => Promise<SpendingContext>): AgentToo
     {
       name: 'get_spending_summary',
       description:
-        'סכומי הוצאה לפי חודש (עד שישה אחרונים): סך חיובי כרטיס, חד-פעמיים, פירוט לפי קטגוריה עם תקציב, והוצאות והכנסות מהעו"ש. partial אומר שהחודש עוד מצטבר או שחסר בו קובץ, ולכן לא משווים אליו. latestMonth הוא החודש המלא האחרון, ו-budgets הן הקטגוריות שעברו בו 90% מהתקציב. context הוא מה שהמשפחה סיפרה: קרא אותו לפני שאתה מתריע. oneTime הוא אירוע ולא הרגל, planned הוא הסכום שתכננו ו-spent מה שיצא עליו עד כה. keep הוא מה שהם החליטו לא לקצץ. plan הוא יעדים, הכנסות ושינויים מתוכננים, או null כשהם לא שותפו.',
+        'סכומי הוצאה לפי חודש (עד שישה אחרונים): סך חיובי כרטיס, חד-פעמיים, פירוט לפי קטגוריה עם תקציב, והוצאות והכנסות מהעו"ש. partial אומר שהחודש עוד מצטבר או שחסר בו קובץ, ולכן לא משווים אליו. latestMonth הוא החודש המלא האחרון, ו-budgets הן הקטגוריות שעברו בו 90% מהתקציב; תקציב שנמוך בהרבה ממה שיוצא בכל חודש כנראה לא עודכן, וזה מה שכדאי לומר עליו. unsorted היא הקטגוריה של בתי עסק שעוד לא מוינו: ממליצים למיין אותה, לא לקצץ בה. context הוא מה שהמשפחה סיפרה: קרא אותו לפני שאתה מתריע. oneTime הוא אירוע ולא הרגל, planned הוא הסכום שתכננו ו-spent מה שיצא עליו עד כה. keep הוא מה שהם החליטו לא לקצץ. plan הוא יעדים, הכנסות ושינויים מתוכננים, או null כשהם לא שותפו; incomes שבו הוקלדו ביד ורובן כבר כלולות בהכנסות מהעו"ש, אז לא מחברים ביניהן.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       label: 'מסכם הוצאות לפי קטגוריה',
       labelEn: 'Summing spending by category',
@@ -39,6 +41,7 @@ export function spendingTools(context: () => Promise<SpendingContext>): AgentToo
         const c = await context()
         return {
           latestMonth: c.latestMonth,
+          unsorted: c.unsorted ?? null,
           months: c.months,
           budgets: c.budgets,
           context: c.context ?? [],

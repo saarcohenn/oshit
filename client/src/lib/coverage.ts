@@ -81,19 +81,24 @@ export function todayIso(now = new Date()): string {
  *
  * קובץ כרטיס שיובא היום כבר מכיל קניות שיחויבו רק בחודש הבא. החודש הזה נראה
  * בנתונים כמו כל חודש אחר, אבל יש בו רבע מהקניות — וכל ממוצע או אחוז שנשען
- * עליו יוצא עקום. החודש הנוכחי נכנס רק כשכבר יש בו בערך מה שיש בחודש רגיל.
+ * עליו יוצא עקום. החודש הנוכחי נכנס רק כשכבר יש בו בערך מה שיש בחודש רגיל, וכך גם
+ * החודש הראשון: קובץ שמתחיל באמצע חודש חיוב מביא ממנו רק את הסוף.
+ *
+ * השרת מחזיק עותק של הכלל (settledMonths ב-server/src/agentContext.ts).
  */
 export function settledMonths(transactions: Transaction[], now = new Date()): string[] {
-  const { months } = monthCoverage(transactions)
+  const { months, earliest } = monthCoverage(transactions)
   const current = cycleMonth(todayIso(now))
   const full = months.filter((m) => m.status === 'full')
+  const usual = (list: MonthCoverage[]) => {
+    const counts = list.map((m) => m.count).sort((a, b) => a - b)
+    return (counts[Math.floor(counts.length / 2)] ?? 0) * 0.7
+  }
   const past = full.filter((m) => m.month < current)
-  const counts = past.map((m) => m.count).sort((a, b) => a - b)
-  const typical = counts[Math.floor(counts.length / 2)] ?? 0
-  const running = full.find((m) => m.month === current)
-  const list = past.map((m) => m.month)
-  if (running && running.count >= typical * 0.7) list.push(current)
-  return list.sort().reverse()
+  const later = past.filter((m) => m.month !== earliest)
+  const whole = later.length ? past.filter((m) => m.month !== earliest || m.count >= usual(later)) : past
+  const running = full.filter((m) => m.month === current && m.count >= usual(whole))
+  return [...whole, ...running].map((m) => m.month).reverse()
 }
 
 /** החודש שהאפליקציה נפתחת עליו: האחרון שיש עליו תמונה מלאה */

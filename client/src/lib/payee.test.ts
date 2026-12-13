@@ -16,6 +16,7 @@ import {
   payeeKey,
   similarStores,
   splitNames,
+  storeNamed,
   withStoreRule,
 } from './payee'
 
@@ -143,6 +144,37 @@ describe('מי שייך למי', () => {
     expect(bankNames(payee)).toMatchObject([{ name: 'עירית האלון מיסים', count: 2 }])
   })
 
+  it('שם של 13 או 14 תווים מקובץ של חברת האשראי הוא שם שלם, ולא תחילה של שם אחר', () => {
+    const from = (...formats: string[]) => ({ sightings: formats.map((format) => ({ file: `${format}.xlsx`, format, importedAt: '' })) })
+    const pair = (...formats: string[]) => [
+      tx('מאפיית השכונה', '2026-10-01', from(...formats)),
+      tx('מאפיית השכונה קייטרינג', '2026-10-02', from('cal')),
+    ]
+    expect(stores(pair('cal'))).toHaveLength(2)
+    expect(stores(pair('bank', 'cal'))).toHaveLength(2)
+    expect(stores(pair('bank'))).toHaveLength(1)
+    // עסקה ותיקה שחברת האשראי ראתה אחר כך, והשם הקצר של הבנק נשאר עליה
+    expect(stores(pair('unknown', 'cal'))).toHaveLength(1)
+  })
+
+  it('שמות שנתתם ונבדלים רק במספר ארוך נשארים שניים. בשם מהבנק אותו מספר הוא אסמכתא', () => {
+    const rows = [tx('הפול לדוגמה'), tx('חברה לביטוח דוגמה'), tx('משלוחי ערב 8840121'), tx('משלוחי ערב 9310077'), tx('גן ילדים')]
+    const rules = [
+      rule('הפול לדוגמה', { alias: 'ביטוח רכב 1234567' }),
+      rule('חברה לביטוח דוגמה', { alias: 'ביטוח רכב 7654321' }),
+    ]
+    expect(stores(rows, rules)).toHaveLength(4)
+    const payees = groupPayees(rows, rules)
+    const own = payees.get(key('גן ילדים'))
+    expect(storeNamed(payees, 'ביטוח רכב 1234567', own)?.key).toBe(key('הפול לדוגמה'))
+    expect(storeNamed(payees, 'ביטוח רכב', own)).toBeUndefined()
+    // מי שהקליד את השם המלא של בית עסק קיים, עם האסמכתא, התכוון אליו
+    for (const alias of ['משלוחי ערב 9310077', 'משלוחי ערב']) {
+      expect(storeNamed(payees, alias, own)?.key).toBe(key('משלוחי ערב 8840121'))
+      expect(stores(rows, withStoreRule(rules, payees, key('גן ילדים'), { alias }))).toHaveLength(3)
+    }
+  })
+
   it('שם קצר שלא נחתך לא נבלע בשם ארוך', () => {
     expect(stores([tx('פיצה'), tx('פיצה רומא מרכז')])).toHaveLength(2)
     // מה שהוקלד ביד לא נחתך באף בנק
@@ -193,6 +225,23 @@ describe('מה שנקבע ביד', () => {
     const apart = answerSame(answerSame([], tax, city, true), tax, city, false)
     expect(stores(rows, apart)).toHaveLength(2)
     expect(stores([...rows, tx('עיריית אלון')], apart)).toHaveLength(2)
+  })
+
+  it('שם שלישי שצורף אחרי התשובה נשאר עם מי שצורף אליו, גם כשהתשובה משתנה', () => {
+    const list = [tx('מבטח הדרך רכב', '2026-08-01'), tx('מבטח הדרך בריאות', '2026-09-01'), tx('מבטח הדרך דירה', '2026-10-01')]
+    const of = (rules: MerchantRule[], name: string) => groupPayees(list, rules).get(key(name))!
+    const [car, health] = [of([], 'מבטח הדרך רכב'), of([], 'מבטח הדרך בריאות')]
+    const same = answerSame([], car, health, true)
+    const three = joinStores(same, of(same, 'מבטח הדרך רכב'), of(same, 'מבטח הדרך דירה'))
+    expect(stores(list, three)).toHaveLength(1)
+    for (const changed of [undefined, false]) {
+      expect(stores(list, answerSame(three, car, health, changed))).toEqual([['מבטח הדרך דירה', 'מבטח הדרך רכב'], ['מבטח הדרך בריאות']])
+    }
+    // וגם כשהוא צורף לשני, אחרי "שניים שונים"
+    const apart = answerSame([], car, health, false)
+    const joined = joinStores(apart, of(apart, 'מבטח הדרך בריאות'), of(apart, 'מבטח הדרך דירה'))
+    expect(stores(list, answerSame(joined, car, health, undefined))).toEqual([['מבטח הדרך רכב'], ['מבטח הדרך בריאות', 'מבטח הדרך דירה']])
+    expect(stores(list, answerSame(joined, car, health, true))).toHaveLength(1)
   })
 
   it('שם שהופרד לא חוזר לבד, והכינוי המשותף נשאר אצל הקבוצה', () => {

@@ -167,6 +167,13 @@ function monthTotals(charges: Transaction[]): Transaction[] {
   return [...map.values()]
 }
 
+/**
+ * הסדרות הקבועות אצל בית עסק אחד.
+ *
+ * ספק אחד גובה לפעמים כמה שירותים, ורק לחלקם יש מחיר משלהם: שני קווי סלולר זהים ביום
+ * אחד ולצדם אינטרנט, או פוליסה קבועה ליד פרמיה שמשתנה. אסור שמה שנשאר ייעלם מהעלות,
+ * ומצד שני קנייה מזדמנת אצל אותו ספק אינה עוד חיוב קבוע.
+ */
 function findSeries(charges: Transaction[], contract: boolean): Series[] {
   const whole = readSeries(charges, contract)
   if (whole) return [whole]
@@ -174,9 +181,37 @@ function findSeries(charges: Transaction[], contract: boolean): Series[] {
   const services = groups.filter((s): s is Series => s !== null)
   // בחנות, שלוש קניות באותו מחיר בתוך עשרים הן צירוף מקרים. רק מי שכל החיובים
   // שלו הם סדרות קבועות הוא ספק של כמה מנויים
-  if (services.length && (contract || services.length === groups.length)) return services
-  const merged = contract ? readSeries(monthTotals(charges), true) : null
-  return merged ? [merged] : []
+  if (services.length && services.length === groups.length) return services
+  if (!contract) return []
+
+  const totals = monthTotals(charges)
+  const merged = readSeries(totals, true)
+  if (!services.length) return merged ? [merged] : []
+
+  const beside = (known: Series[]) => {
+    const used = new Set(known.flatMap((s) => s.charges))
+    return monthTotals(charges.filter((t) => !used.has(t)))
+  }
+  // שני סכומים קרובים בתוך פרמיה שמשתנה הם צירוף מקרים, ולכן בטוחים רק בשלושה ומעלה
+  const sure = services.filter((s) => s.charges.length >= 3)
+  const last = lastOf(charges).date
+  const extra = beside(sure)
+  if (
+    sure.length &&
+    sure.every((s) => isAlive(lastOf(s.charges).date, s.frequency, last)) &&
+    extra.length <= totals.length / 3 &&
+    !readSeries(extra, true)
+  ) {
+    return sure
+  }
+  // כשסך החודש כמעט לא זז, הוא עצמו החיוב. אחרת: השירותים הקבועים, ולידם מה שמשתנה
+  const middle = median(totals.map((t) => t.amount))
+  if (merged && totals.every((t) => Math.abs(t.amount - middle) <= middle * 0.35)) return [merged]
+  for (const known of [sure, services]) {
+    const rest = known.length ? readSeries(beside(known), true) : null
+    if (rest) return [...known, rest]
+  }
+  return services
 }
 
 /**
@@ -227,7 +262,11 @@ function chargesByMerchant(transactions: Transaction[]) {
     groups.set(t.merchantKey, list)
   }
   for (const list of groups.values()) list.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
-  return { groups, dataEnd: (t: Transaction) => cardEnd.get(cardOf(t)) ?? t.date }
+  // תשלום שמוקלד ביד מוקלד לפעמים באיחור, ולכן הוא מקבל חודש יותר מחיוב בכרטיס
+  const newest = [...cardEnd.values()].sort().pop()
+  const typedEnd = newest ? new Date(Date.parse(newest) - 30 * DAY).toISOString().slice(0, 10) : ''
+  const dataEnd = (t: Transaction) => (t.manual ? (typedEnd > t.date ? typedEnd : t.date) : (cardEnd.get(cardOf(t)) ?? t.date))
+  return { groups, dataEnd }
 }
 
 /** הסדרה עוד נמשכת: לא עברה יותר מתקופה וחצי מאז החיוב האחרון */
@@ -266,17 +305,26 @@ export function findRecurring(
     let arrives: Frequency | undefined
     if (chosen) {
       basis = 'user'
-      // סכום קבוע שחוזר בין הקניות הוא החיוב, והשאר קניות רגילות אצל אותו בית עסק
-      const fee = feeAmong(charges, latest.category)
-      const totals = fee?.frequency === chosen ? fee.charges : monthTotals(charges)
-      const steady = totals.slice(1).every((t, i) => samePrice(totals[i], t, 0.04))
-      series = [{ frequency: chosen, charges: totals, steady }]
-      const real = plainRhythm(totals)
-      if (real !== chosen) arrives = real
+      // כשהחיובים אומרים בדיוק את מה שנבחר, הם יודעים יותר ממנו: מה המחיר היום ומה הופסק
+      const found = findSeries(charges, CONTRACT_CATEGORIES.has(latest.category))
+      const total = (list: Transaction[]) => sum(list.map((t) => t.amount))
+      const explained = Math.abs(total(found.flatMap((s) => s.charges)) - total(charges)) < 0.01
+      if (found.length && found.every((s) => s.frequency === chosen) && explained) series = found
+      else {
+        // סכום קבוע שחוזר בין הקניות הוא החיוב, והשאר קניות רגילות אצל אותו בית עסק
+        const fee = feeAmong(charges, latest.category)
+        const totals = fee?.frequency === chosen ? fee.charges : monthTotals(charges)
+        const steady = totals.slice(1).every((t, i) => samePrice(totals[i], t, 0.04))
+        series = [{ frequency: chosen, charges: totals, steady }]
+        const real = plainRhythm(totals)
+        if (real !== chosen) arrives = real
+      }
     } else if (charges.filter(isStandingOrder).length * 2 > charges.length) {
       basis = 'standing_order'
       series = findSeries(charges, true)
-      if (!series.length) series = [{ frequency: 'monthly', charges: monthTotals(charges), steady: charges.length === 1 }]
+      // שני סכומים שונים עוד לא סדרה, אבל המרווח ביניהם כבר אומר כל כמה זמן
+      const frequency = readRhythm(datesOf(charges), true) ?? 'monthly'
+      if (!series.length) series = [{ frequency, charges: monthTotals(charges), steady: charges.length === 1 }]
     } else {
       basis = 'pattern'
       series = findSeries(charges, CONTRACT_CATEGORIES.has(latest.category))

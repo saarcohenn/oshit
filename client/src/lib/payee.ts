@@ -48,15 +48,17 @@ const UNKNOWN = 'other'
 /** הבנק חותך ב-14 תווים, וכשהאחרון הוא רווח נשארים 13 */
 export const isCutName = (name: string) => name.length === 13 || name.length === 14
 
-/** מילים שלא אומרות מי זה: סיומת של חברה, הוראת קבע ומספרי אסמכתא */
-const NOISE = /^(?:בעמ|בע|הוק|לישראל|ltd|inc|llc|\d{5,})$/
+/** מילים שלא אומרות מי זה: סיומת של חברה והוראת קבע */
+const NOISE = /^(?:בעמ|בע|הוק|לישראל|ltd|inc|llc)$/
+/** מספר ארוך בשם מהבנק הוא אסמכתא, והוא אחר בכל חיוב */
+const REFERENCE = /^\d{5,}$/
 const COUNCIL = new Set(['עירית', 'עיריה', 'מועצה', 'מועצת'])
 /** כך רשויות מקומיות קוראות לאותו חשבון */
 const LOCAL_TAX = new Set(['ארנונה', 'מיסים', 'מסים', 'גביה', 'גבית'])
 const OFFICE = new Set(['אגף', 'מחלקת', 'מחלקה', 'תשלום', 'תשלומי', 'תשלומים', 'חיוב', 'חשבון'])
 
 /** המילים של השם, בכתיב אחיד ובלי מה שמשתנה ממקור למקור */
-function words(name: string): string[] {
+function words(name: string, given = false): string[] {
   const all = normalizeMerchant(name)
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .replace(/הוראת קבע|(^|\s)בע מ(?=\s|$)/g, ' ')
@@ -67,13 +69,17 @@ function words(name: string): string[] {
       // "חברת חשמל" היא "חברת החשמל". המילה הראשונה נשארת שלמה: "הדר" אינה "דר"
       return i > 0 && plain.length >= 4 ? plain.replace(/^ה/, '') : plain
     })
-  const telling = all.filter((word) => !NOISE.test(word))
+  const telling = all.filter((word) => !NOISE.test(word) && (given || !REFERENCE.test(word)))
   return telling.length ? telling : all
 }
 
 /** שני שמות עם אותו מפתח הם אותו גוף */
-export function payeeKey(name: string): string {
-  const list = words(name)
+export const payeeKey = (name: string) => keyOf(words(name), name)
+
+/** המפתח של שם שנתתם. כאן מספר ארוך הוא חלק מהשם: "ביטוח רכב 1234567" אינו "ביטוח רכב 7654321" */
+const givenKey = (name: string) => keyOf(words(name, true), name)
+
+function keyOf(list: string[], name: string): string {
   const council = list.some((w) => COUNCIL.has(w))
   if (!list.includes('ארנונה') && !(council && list.some((w) => LOCAL_TAX.has(w)))) {
     return list.join(' ') || normalizeMerchant(name)
@@ -106,6 +112,8 @@ interface Raw extends StoreName {
   last: string
   /** הופיע רק בתשלומים שהוקלדו ביד, ולכן אף בנק לא חתך אותו */
   typed: boolean
+  /** הגיע מקובץ של חברת האשראי, והיא לא חותכת שמות */
+  whole?: boolean
   rule: StorePatch
   known?: { date: string; category: CategoryId; necessity: Necessity }
 }
@@ -131,6 +139,13 @@ function fullNames(cut: Raw, list: Raw[], bankOf: Map<Raw, string>): Raw[] {
   return list.filter((o) => continues(o.plain, cut.plain, cut.name))
 }
 
+/**
+ * האם השם של העסקה שלם. חברת האשראי לא חותכת, אבל עסקה ותיקה, מלפני שנרשם מאיזה קובץ
+ * היא הגיעה, יכולה להחזיק את השם הקצר של הבנק גם אחרי שחברת האשראי ראתה אותה.
+ */
+const hasWholeName = ({ sightings = [] }: Transaction) =>
+  sightings.some((s) => s.format === 'cal') && !sightings.some((s) => s.format === 'unknown')
+
 /** כל השמות שמופיעים בעסקאות, ואיתם שמות שנשארה מהם רק הגדרה */
 function collect(transactions: Transaction[], rules: MerchantRule[]): Raw[] {
   const ruleOf = new Map(rules.map((r) => [r.merchantKey, r]))
@@ -148,6 +163,7 @@ function collect(transactions: Transaction[], rules: MerchantRule[]): Raw[] {
     if (t.date > raw.last) raw.last = t.date
     if (t.manual) continue
     raw.typed = false
+    if (hasWholeName(t)) raw.whole = true
     if (t.category !== UNKNOWN && t.date >= (raw.known?.date ?? '')) {
       raw.known = { date: t.date, category: t.category, necessity: t.necessity }
     }
@@ -175,16 +191,18 @@ export function groupPayees(transactions: Transaction[], rules: MerchantRule[]):
 
   // מי זה לפי השם מהבנק. הארוך קודם, כי שם חתוך יכול להיות תחילתו של שם חתוך אחר
   const bankOf = new Map(list.map((r) => [r, payeeKey(r.name)]))
-  const cut = list.filter((r) => !r.typed && isCutName(r.name)).sort((a, b) => b.merchantKey.length - a.merchantKey.length)
+  const cut = list.filter((r) => !r.typed && !r.whole && isCutName(r.name)).sort((a, b) => b.merchantKey.length - a.merchantKey.length)
   for (const r of cut) {
     const full = only(new Set(fullNames(r, list, bankOf).map((o) => bankOf.get(o)!)))
     if (full) bankOf.set(r, full)
   }
 
-  // ומי זה אחרי השמות שנתתם
+  // ומי זה אחרי השמות שנתתם. מי שקיבל את השם המלא של בית עסק אחר מצטרף אליו, גם כשיש בו אסמכתא
+  const called = new Map(list.filter((r) => !r.rule.alias).map((r) => [givenKey(r.name), bankOf.get(r)!]))
+  const givenId = (alias: string) => called.get(givenKey(alias)) ?? givenKey(alias)
   const given = new Map<string, Set<string>>()
-  for (const r of list) if (r.rule.alias) addTo(given, bankOf.get(r)!, payeeKey(r.rule.alias))
-  const idOf = (r: Raw) => (r.rule.alias ? payeeKey(r.rule.alias) : (only(given.get(bankOf.get(r)!)) ?? bankOf.get(r)!))
+  for (const r of list) if (r.rule.alias) addTo(given, bankOf.get(r)!, givenId(r.rule.alias))
+  const idOf = (r: Raw) => (r.rule.alias ? givenId(r.rule.alias) : (only(given.get(bankOf.get(r)!)) ?? bankOf.get(r)!))
 
   const stores = new Map<string, Set<string>>()
   for (const r of list) if (r.rule.store) addTo(stores, idOf(r), r.rule.store)
@@ -339,8 +357,10 @@ export function withStoreRule(
 
 /** בית עסק אחר שכבר נקרא כך */
 export function storeNamed(payees: Map<string, Payee>, name: string, except?: Payee): Payee | undefined {
-  const wanted = payeeKey(name)
-  return [...payees.values()].find((p) => p !== except && p.names.some((n) => n.count) && payeeKey(p.name) === wanted)
+  const wanted = givenKey(name)
+  const isCalled = ({ rule, names }: Payee) =>
+    rule.alias ? givenKey(rule.alias) === wanted : names.some((n) => payeeKey(n.name) === wanted || givenKey(n.name) === wanted)
+  return [...payees.values()].find((p) => p !== except && p.names.some((n) => n.count) && isCalled(p))
 }
 
 /** אותו בית עסק: השמות של שניהם נספרים יחד מעכשיו, גם אם הם לא דומים */
@@ -349,13 +369,23 @@ export function joinStores(rules: MerchantRule[], a: Payee, b: Payee): MerchantR
 }
 
 /**
- * התשובה ל"אותו בית עסק?" על שניים שעוד לא נקבעו ביד. "לא" מסמן את השני כבית עסק שעומד
- * לבדו, גם מול שמות דומים אחרים. ‏undefined = לבטל את התשובה.
+ * התשובה ל"אותו בית עסק?" על שניים שעוד לא נקבעו ביד, כפי שהיו כשהשאלה נשאלה. "לא" מסמן
+ * את השני כבית עסק שעומד לבדו, גם מול שמות דומים אחרים. ‏undefined = לבטל את התשובה.
  */
 export function answerSame(rules: MerchantRule[], a: Payee, b: Payee, same: boolean | undefined): MerchantRule[] {
-  const open = patchRules(rules, [...keysOf(a), ...keysOf(b)], { store: undefined })
+  const both = [...keysOf(a), ...keysOf(b)]
+  // אחרי התשובה אפשר לצרף לאחד מהם שם שלישי. הוא נשאר איתו גם כשהתשובה משתנה
+  const joinedTo = (payee: Payee) => {
+    const store = rules.find((r) => r.store && keysOf(payee).includes(r.merchantKey))?.store
+    return store && rules.some((r) => r.store === store && !both.includes(r.merchantKey)) ? store : undefined
+  }
+  const first = joinedTo(a)
+  const second = joinedTo(b) === first ? undefined : joinedTo(b)
+  const open = patchRules(rules, [...(first ? [] : keysOf(a)), ...(second ? [] : keysOf(b))], { store: undefined })
   if (same === undefined) return open
-  return same ? joinStores(open, a, b) : patchRules(open, keysOf(b), { store: b.key })
+  return same
+    ? patchRules(open, both, { store: first ?? second ?? a.key })
+    : patchRules(open, keysOf(b), { store: second ?? b.key })
 }
 
 /** השמות האלה הם בית עסק אחר. שני הצדדים נקבעים ביד, כדי שהשם הדומה לא יאחד אותם שוב */
@@ -372,15 +402,19 @@ export function splitNames(rules: MerchantRule[], payee: Payee, keys: string[]):
   })
 }
 
-/** ההערות שמצביעות על שם שנהיה חלק מבית עסק גדול יותר מצביעות עליו */
-export function notesOnPayees<N extends { merchantKey?: string; ref?: string }>(notes: N[], payees: Map<string, Payee>): N[] {
+/** מעביר הערות והחלטות של בתי עסק למפתח אחר */
+export function moveNotes<N extends { merchantKey?: string; ref?: string }>(notes: N[], to: (key: string) => string): N[] {
   return notes.map((n) => {
-    const merchantKey = n.merchantKey && (payees.get(n.merchantKey)?.key ?? n.merchantKey)
+    const merchantKey = n.merchantKey && to(n.merchantKey)
     // החלטה על הצעה שנוגעת לבית עסק היא cancel:<מפתח> או price:<מפתח>
-    const ref = n.ref?.replace(/^(cancel|price):(.+)$/s, (_, kind, key) => `${kind}:${payees.get(key)?.key ?? key}`)
+    const ref = n.ref?.replace(/^(cancel|price):(.+)$/s, (_, kind, key) => `${kind}:${to(key)}`)
     return merchantKey === n.merchantKey && ref === n.ref ? n : { ...n, merchantKey, ref }
   })
 }
+
+/** ההערות שמצביעות על שם שנהיה חלק מבית עסק גדול יותר מצביעות עליו */
+export const notesOnPayees = <N extends { merchantKey?: string; ref?: string }>(notes: N[], payees: Map<string, Payee>): N[] =>
+  moveNotes(notes, (key) => payees.get(key)?.key ?? key)
 
 /**
  * זוגות ברשימה שנראים כמו אותו גוף בשני שמות, ועוד לא ענו עליהם.

@@ -36,7 +36,10 @@ export function ideaTitle({ kind, name: plain, facts }: SavingIdea): string {
     case 'price':
       return trf('{name}: לבקש את המחיר הקודם', { name })
     case 'budget':
-      return trf('{name}: לחזור לתקציב של {limit}', { name, limit: ils(facts.limit ?? 0) })
+      if (!facts.capped) return trf('{name}: לחזור לתקציב של {limit}', { name, limit: ils(facts.limit ?? 0) })
+      return facts.fixed
+        ? trf('{name}: לצמצם ברבע את מה שלא קבוע', { name })
+        : trf('{name}: לצמצם ברבע', { name })
     case 'habit':
       return facts.cut
         ? trf('{name}: {n} פחות בחודש', { name, n: plural(facts.cut, 'קנייה', 'קניות') })
@@ -62,18 +65,29 @@ export function ideaReason({ kind, facts, evidence, monthlyCost }: SavingIdea): 
             ? trf('הוראת קבע לפי חברת האשראי, {times} עד היום.', often)
             : facts.mixed
               ? trf('כמה חיובים, כל אחד במרווח אחר, {times} עד היום.', often)
-              : facts.steady
-                ? trf('אותו סכום {freq}, {times} ברצף.', often)
-                : trf('מגיע {freq} בסכום משתנה, {times} ברצף.', often)
+              : rise
+                ? trf('מגיע {freq}, {times} ברצף.', often)
+                : facts.steady
+                  ? trf('אותו סכום {freq}, {times} ברצף.', often)
+                  : trf('מגיע {freq} בסכום משתנה, {times} ברצף.', often)
       return [why, rose].filter(Boolean).join(' ')
     }
     case 'price':
       return `${rose} ${tr('שווה לבקש את המחיר הקודם, או להשוות לחברה אחרת.')}`
-    case 'budget':
-      return trf('בממוצע {avg} בחודש, {over} מעל מה שקבעתם.', {
-        avg: ils(monthlyCost),
-        over: ils(monthlyCost - (facts.limit ?? 0)),
+    case 'budget': {
+      const { limit = 0, over = 1, months = 1 } = facts
+      if (facts.capped) {
+        const sums = { limit: ils(limit), cost: ils(monthlyCost) }
+        return facts.fixed
+          ? trf('קבעתם {limit}, ובדרך כלל יוצאים {cost} בחודש, חלק מהם בחיובים קבועים ובתשלומים. רבע פחות מהשאר הוא צעד ראשון, ואפשר גם לעדכן את התקציב.', sums)
+          : trf('קבעתם {limit}, ובדרך כלל יוצאים {cost} בחודש. רבע פחות הוא צעד ראשון, ואפשר גם לעדכן את התקציב.', sums)
+      }
+      const usual = trf('בדרך כלל יוצאים {cost} בחודש, {over} מעל מה שקבעתם.', {
+        cost: ils(monthlyCost),
+        over: ils(monthlyCost - limit),
       })
+      return months > 1 ? `${usual} ${trf('כך היה ב-{n} מתוך {m} חודשים.', { n: over, m: months })}` : usual
+    }
     case 'habit':
       return facts.cut
         ? trf('בערך {n} קניות בחודש, כ-{ticket} כל אחת.', {
@@ -96,6 +110,9 @@ export function ideaReason({ kind, facts, evidence, monthlyCost }: SavingIdea): 
 export function ideaMethod(idea: SavingIdea, months: string[]): string {
   if (idea.merchantKey) {
     return tr('העלות בחודש היא לפי החיוב האחרון. חיוב שמגיע כל חודשיים נספר כחצי בכל חודש.')
+  }
+  if (idea.kind === 'budget') {
+    return tr('הסכום הוא של החודש האמצעי בתקופה: חצי מהחודשים היו יקרים ממנו וחצי זולים ממנו. נספר כל מה שיצא בקטגוריה, חוץ מאירועים חד-פעמיים, וחשבון שמגיע פעם בכמה חודשים נספר לפי חלקו בחודש.')
   }
   return trf('ממוצע של {months}. תשלומים, חיובים קבועים ואירועים חד-פעמיים לא נספרו כאן.', {
     months: monthsSpan(months),

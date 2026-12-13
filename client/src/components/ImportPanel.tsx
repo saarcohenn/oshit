@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
 import type { AccountMovement, AppState, Transaction } from '../types'
-import type { ImportSummary, MovementImportSummary } from '../App'
+import type { MovementImportSummary } from '../App'
 import { monthCoverage } from '../lib/coverage'
 import { ils, monthLabel, monthLabelShort, plural, txCount } from '../lib/format'
 import { tr, trf } from '../lib/i18n'
 import type { IncomeBook } from '../lib/income'
+import type { ImportSummary } from '../lib/mergeImport'
 
 interface Props {
   state: AppState

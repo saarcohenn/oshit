@@ -1,4 +1,4 @@
-import type { AppState, CategoryId, ContextNote, OshProposal, Transaction } from '../types'
+import type { AppState, CategoryId, ContextNote, Goal, Income, OshProposal, Transaction } from '../types'
 import { newNote } from './contextNotes'
 import { normalizeMerchant } from './merchant'
 import { groupPayees, withStoreRule } from './payee'
@@ -55,13 +55,11 @@ export function findMerchant(
   return close.length === 1 ? close[0] : close.length ? 'many' : 'none'
 }
 
-/** מחליף פריט בעל אותו שם, או מוסיף חדש בראש הרשימה */
-function upsert<T extends { id: string; name: string }>(list: T[], name: string, patch: Partial<T>, fresh: () => T): T[] {
-  const index = list.findIndex((x) => plain(x.name) === plain(name))
+/** מעדכן את הפריט שההצעה מדברת עליו, או מוסיף חדש בראש הרשימה */
+function upsert<T>(list: T[], isSame: (x: T) => boolean, patch: Partial<T>, fresh: () => T): T[] {
+  const index = list.findIndex(isSame)
   return index < 0 ? [fresh(), ...list] : list.map((x, i) => (i === index ? { ...x, ...patch } : x))
 }
-
-const hasName = (list: Array<{ name: string }>, name: string) => list.some((x) => plain(x.name) === plain(name))
 
 export type Undo = (state: AppState) => AppState
 
@@ -125,6 +123,13 @@ export function resolveProposal(p: OshProposal, state: AppState, transactions: T
         merchantKey: typeof found === 'string' ? undefined : found.merchantKey,
         source: 'chat',
       })
+      /*
+       * אירוע שדיבר על בית עסק אחד שלא נמצא היה חל על כל הקטגוריה שלו, ומוציא מהממוצעים
+       * קניות שלא קשורות אליו. בעריכה רואים אילו קניות הוא תופס, ובוחרים.
+       */
+      if (p.merchant && typeof found === 'string' && p.effect === 'one_time') {
+        return { apply: null, problem: found === 'many' ? 'merchants' : 'merchant', note }
+      }
       return {
         apply: (prev) => ({ ...prev, contextNotes: [...prev.contextNotes, note] }),
         note,
@@ -149,11 +154,13 @@ export function resolveProposal(p: OshProposal, state: AppState, transactions: T
 
     case 'goal': {
       const patch = { targetAmount: p.amount, ...(p.month ? { targetMonth: p.month, targetDate: undefined } : {}) }
+      // "חופשה" שהושגה בשנה שעברה היא יעד אחר, והכסף ששולם עליה לא נספר בחדש
+      const isSame = (g: Goal) => !g.done && plain(g.name) === plain(p.name)
       return {
-        updates: hasName(state.goals, p.name),
+        updates: state.goals.some(isSame),
         apply: (prev) => ({
           ...prev,
-          goals: upsert(prev.goals, p.name, { ...patch, done: false }, () => ({
+          goals: upsert(prev.goals, isSame, patch, () => ({
             id: id(),
             name: p.name,
             emoji: p.emoji,
@@ -167,22 +174,26 @@ export function resolveProposal(p: OshProposal, state: AppState, transactions: T
     case 'planned_change': {
       const { name, currentMonthly, futureMonthly, fromMonth } = p
       const patch = { currentMonthly, futureMonthly, fromMonth }
+      const isSame = (c: { name: string }) => plain(c.name) === plain(name)
       return {
-        updates: hasName(state.plannedChanges, name),
+        updates: state.plannedChanges.some(isSame),
         apply: (prev) => ({
           ...prev,
-          plannedChanges: upsert(prev.plannedChanges, name, patch, () => ({ id: id(), name, ...patch })),
+          plannedChanges: upsert(prev.plannedChanges, isSame, patch, () => ({ id: id(), name, ...patch })),
         }),
       }
     }
 
     case 'income': {
       const patch = { amount: p.amount, kind: p.kind, month: p.kind === 'oneoff' ? (p.month ?? undefined) : undefined }
+      // בונוס ביוני ובונוס בדצמבר הם שתי הכנסות
+      const isSame = (i: Income) =>
+        plain(i.name) === plain(p.name) && i.kind === p.kind && (p.kind === 'recurring' || i.month === patch.month)
       return {
-        updates: hasName(state.incomes, p.name),
+        updates: state.incomes.some(isSame),
         apply: (prev) => ({
           ...prev,
-          incomes: upsert(prev.incomes, p.name, patch, () => ({ id: id(), name: p.name, ...patch })),
+          incomes: upsert(prev.incomes, isSame, patch, () => ({ id: id(), name: p.name, ...patch })),
         }),
       }
     }

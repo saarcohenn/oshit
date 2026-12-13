@@ -20,6 +20,7 @@ import Modal from './Modal'
 import OshIdeas from './OshIdeas'
 import RecurringView from './RecurringView'
 import type { StoreTools } from './StoreNames'
+import UnsortedStores from './UnsortedStores'
 
 interface Props {
   householdId: string
@@ -174,6 +175,16 @@ export default function SavingsPanel(props: Props) {
             </div>
           </div>
 
+          <UnsortedStores
+            key={span}
+            report={report}
+            transactions={transactions}
+            stores={props.stores}
+            onSetMerchantRule={props.onSetMerchantRule}
+            onSetOneOff={props.onSetOneOff}
+            onShowAll={() => props.onShowStores('unsorted')}
+          />
+
           <div className="section-head">
             <h2>
               {report.ideas.length === 1 ? tr('הצעה אחת') : trf('{n} הצעות', { n: report.ideas.length })}
@@ -250,6 +261,7 @@ export default function SavingsPanel(props: Props) {
           idea={opened}
           live={report.ideas.find((i) => i.key === opened.key)}
           months={report.months}
+          averages={report.averages}
           {...props}
           onDismiss={dismiss}
           onClose={() => setOpened(null)}
@@ -432,6 +444,7 @@ function IdeaDetails({
   idea,
   live,
   months,
+  averages,
   transactions,
   notes,
   onSetMerchantRule,
@@ -443,13 +456,16 @@ function IdeaDetails({
   idea: SavingIdea
   live?: SavingIdea
   months: string[]
+  averages: SavingsReport['averages']
   onDismiss: (idea: SavingIdea) => void
   onClose: () => void
 }) {
   const now = live ?? idea
   const oneOff = useMemo(() => new Set(transactions.filter((t) => t.oneOff).map((t) => t.id)), [transactions])
   const { category, merchantKey } = idea
-  const target = roundBudget(now.monthlyCost - now.monthlySaving)
+  // תקציב חל על כל הקטגוריה, והרגל הוא רק חלק ממנה: יש בה גם תשלומים וחיובים קבועים
+  const spent = idea.kind === 'habit' && category ? averages[category] : now.monthlyCost
+  const target = roundBudget(spent - now.monthlySaving)
 
   return (
     <Modal
@@ -486,7 +502,7 @@ function IdeaDetails({
                   >
                     {tr('היה אירוע')}
                   </button>
-                  {idea.kind === 'habit' && (
+                  {(idea.kind === 'habit' || now.facts.capped) && (
                     <button
                       className="btn"
                       onClick={() => {

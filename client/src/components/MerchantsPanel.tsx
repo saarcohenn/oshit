@@ -382,7 +382,7 @@ export default function MerchantsPanel({
                                   </button>
                                   <small id="store-merge" className={merging ? 'strong' : 'dim'} role="status">
                                     {merging
-                                      ? trf('יאוחד עם {name}, וכל הקניות שלהם ייספרו יחד', { name: isolate(merging.name) })
+                                      ? trf('יאוחד עם {name}: הקניות ייספרו יחד, לפי הקטגוריה והתדירות שלו', { name: isolate(merging.name) })
                                       : tr('שם שכבר יש לבית עסק אחר מאחד ביניהם')}
                                   </small>
                                 </form>

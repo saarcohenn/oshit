@@ -1,13 +1,13 @@
 import { useMemo } from 'react'
-import type { Budget, CategoryId, Transaction } from '../types'
+import type { Budget, CategoryId, Frequency, Transaction } from '../types'
 import { NECESSITY_LABEL } from '../lib/categories'
 import { useCategories } from '../lib/categoryContext'
-import { availableMonths, summarize, transactionMonth } from '../lib/analytics'
+import { summarize, transactionMonth } from '../lib/analytics'
 import { budgetsForCategories } from '../lib/budgets'
 import { splitEvents } from '../lib/contextNotes'
-import { settledMonths } from '../lib/coverage'
 import { ils, monthLabel, pct, plural } from '../lib/format'
 import { tr, trf } from '../lib/i18n'
+import { buildSavings } from '../lib/savings'
 import type { NoteTools } from './ContextNotes'
 
 interface Props {
@@ -15,33 +15,23 @@ interface Props {
   month: string
   /** כל התקציבים השמורים — ייתכן שגם של קטגוריות שכבר נמחקו */
   budgets: Budget[]
+  frequencies: Record<string, Frequency>
   notes: NoteTools
   onSetBudget: (category: CategoryId, limit: number) => void
 }
 
-/**
- * ממוצע ההוצאה בקטגוריה — בסיס טוב לקביעת תקציב.
- * חודשים חלקיים ואירועים חד-פעמיים נשמטים: ספה אחת הייתה קובעת תקציב קניות לשנה.
- */
-function averages(transactions: Transaction[], everyday: Transaction[]): Map<CategoryId, number> {
-  const settled = settledMonths(transactions)
-  const months = settled.length ? settled : availableMonths(transactions)
-  const result = new Map<CategoryId, number>()
-  if (!months.length) return result
-  for (const m of months) {
-    for (const c of summarize(everyday, m).byCategory) {
-      result.set(c.category, (result.get(c.category) ?? 0) + c.total)
-    }
-  }
-  for (const [k, v] of result) result.set(k, v / months.length)
-  return result
-}
-
-export default function BudgetsPanel({ transactions, month, budgets: saved, notes, onSetBudget }: Props) {
+export default function BudgetsPanel({ transactions, month, budgets: saved, frequencies, notes, onSetBudget }: Props) {
   const cats = useCategories()
   const summary = useMemo(() => summarize(transactions, month), [transactions, month])
-  const { everyday, events } = useMemo(() => splitEvents(transactions, notes.notes), [transactions, notes.notes])
-  const avg = useMemo(() => averages(transactions, everyday), [transactions, everyday])
+  const { events } = useMemo(() => splitEvents(transactions, notes.notes), [transactions, notes.notes])
+  /*
+   * ממוצע ההוצאה בקטגוריה הוא בסיס טוב לתקציב, והוא אותו ממוצע של מסך החיסכון: בלי
+   * אירועים, בלי קנייה גדולה אחת שהייתה קובעת תקציב לשנה, ועם חשבון שנתי לפי חלקו.
+   */
+  const avg = useMemo(
+    () => buildSavings({ transactions, notes: notes.notes, budgets: [], frequencies, cats, window: 12 }).averages,
+    [transactions, notes.notes, frequencies, cats],
+  )
 
   /** כמה מההוצאה החודש בקטגוריה הוא אירוע. חריגה בגלל ספה היא לא חריגה של הרגלים */
   const oneOff = new Map<CategoryId, number>()
@@ -70,7 +60,7 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, note
    */
   function suggestAll() {
     for (const cat of cats.list) {
-      const value = avg.get(cat.id) ?? 0
+      const value = avg[cat.id] ?? 0
       if (value < 50) continue
       onSetBudget(cat.id, Math.round(value / 50) * 50)
     }
@@ -163,7 +153,7 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, note
                     <td className="budget-need" data-label={tr('נחיצות')}>
                       <span className={`pill ${cat.necessity}`}>{tr(NECESSITY_LABEL[cat.necessity])}</span>
                     </td>
-                    <td className="num dim budget-average" data-label={tr('ממוצע חודשי')}>{avg.has(cat.id) ? ils(avg.get(cat.id)!) : '—'}</td>
+                    <td className="num dim budget-average" data-label={tr('ממוצע חודשי')}>{avg[cat.id] ? ils(avg[cat.id]) : '—'}</td>
                     <td className="num strong budget-spent" data-label={tr('הוצאה בפועל')}>
                       <span>
                         {used ? ils(used) : '—'}

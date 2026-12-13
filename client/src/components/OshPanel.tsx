@@ -508,17 +508,21 @@ function ProposalText({ proposal: p, resolved }: { proposal: OshProposal; resolv
       break
   }
 
+  const store = 'merchant' in p ? (p.merchant ?? '') : ''
+  const isNote = p.type === 'context_note'
   const problem =
     resolved.problem === 'merchant'
-      ? trf('לא מצאתי בית עסק בשם "{name}" בעסקאות שלכם.', { name: p.type === 'merchant_frequency' ? p.merchant : '' })
+      ? isNote
+        ? trf('לא מצאתי בית עסק בשם "{name}" בעסקאות שלכם. דרך "עריכה" אפשר לבחור אילו קניות שייכות לזה.', { name: store })
+        : trf('לא מצאתי בית עסק בשם "{name}" בעסקאות שלכם.', { name: store })
       : resolved.problem === 'merchants'
-        ? trf('יש כמה בתי עסק שמתאימים לשם "{name}". בחרו את הנכון במסך בתי עסק.', {
-            name: p.type === 'merchant_frequency' ? p.merchant : '',
-          })
+        ? isNote
+          ? trf('יש כמה בתי עסק שמתאימים לשם "{name}". בחרו את הנכון דרך "עריכה".', { name: store })
+          : trf('יש כמה בתי עסק שמתאימים לשם "{name}". בחרו את הנכון במסך בתי עסק.', { name: store })
         : resolved.problem === 'category'
           ? trf('אין לכם קטגוריה בשם "{name}".', { name: p.type === 'budget' ? p.category : '' })
           : // אירוע בלי קטגוריה ובלי בית עסק נרשם, אבל אין לו מה להוציא מהממוצעים
-            p.type === 'context_note' && p.effect === 'one_time' && !resolved.note!.category && !resolved.note!.merchantKey
+            isNote && p.effect === 'one_time' && !resolved.note!.category && !resolved.note!.merchantKey
             ? tr('עוד לא ברור אילו קניות שייכות לזה. בחרו קטגוריה או בית עסק דרך "עריכה".')
             : ''
 

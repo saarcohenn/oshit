@@ -14,6 +14,7 @@ interface Tx {
   date: string
   category: string
   manual?: boolean
+  sightings?: Array<{ format: string }>
 }
 
 interface Rule {
@@ -33,14 +34,15 @@ export interface Payee {
 }
 
 const UNKNOWN = 'other'
-const NOISE = /^(?:בעמ|בע|הוק|לישראל|ltd|inc|llc|\d{5,})$/
+const NOISE = /^(?:בעמ|בע|הוק|לישראל|ltd|inc|llc)$/
+const REFERENCE = /^\d{5,}$/
 const COUNCIL = new Set(['עירית', 'עיריה', 'מועצה', 'מועצת'])
 const LOCAL_TAX = new Set(['ארנונה', 'מיסים', 'מסים', 'גביה', 'גבית'])
 const OFFICE = new Set(['אגף', 'מחלקת', 'מחלקה', 'תשלום', 'תשלומי', 'תשלומים', 'חיוב', 'חשבון'])
 
 const normalize = (name: string) => name.toLowerCase().replace(/[?*"'׳״]/g, '').replace(/\s+/g, ' ').trim()
 
-function words(name: string): string[] {
+function words(name: string, given = false): string[] {
   const all = normalize(name)
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .replace(/הוראת קבע|(^|\s)בע מ(?=\s|$)/g, ' ')
@@ -50,13 +52,16 @@ function words(name: string): string[] {
       const plain = word.replace(/יי/g, 'י').replace(/וו/g, 'ו')
       return i > 0 && plain.length >= 4 ? plain.replace(/^ה/, '') : plain
     })
-  const telling = all.filter((word) => !NOISE.test(word))
+  const telling = all.filter((word) => !NOISE.test(word) && (given || !REFERENCE.test(word)))
   return telling.length ? telling : all
 }
 
 /** שני שמות עם אותו מפתח הם אותו גוף */
-export function payeeKey(name: string): string {
-  const list = words(name)
+export const payeeKey = (name: string) => keyOf(words(name), name)
+/** המפתח של שם שהמשתמש נתן. שם מספר ארוך הוא חלק מהשם, ולא אסמכתא */
+const givenKey = (name: string) => keyOf(words(name, true), name)
+
+function keyOf(list: string[], name: string): string {
   const council = list.some((w) => COUNCIL.has(w))
   if (!list.includes('ארנונה') && !(council && list.some((w) => LOCAL_TAX.has(w)))) {
     return list.join(' ') || normalize(name)
@@ -72,6 +77,7 @@ interface Raw {
   first: string
   last: string
   typed: boolean
+  whole?: boolean
   rule: Partial<Rule>
   known?: { date: string; category: string }
 }
@@ -95,6 +101,9 @@ function fullNames(cut: Raw, list: Raw[], bankOf: Map<Raw, string>): Raw[] {
   if (list.some((o) => o !== cut && bankOf.get(o) === bankOf.get(cut))) return []
   return list.filter((o) => continues(o.plain, cut.plain, cut.name))
 }
+
+const hasWholeName = ({ sightings = [] }: Tx) =>
+  sightings.some((s) => s.format === 'cal') && !sightings.some((s) => s.format === 'unknown')
 
 function collect(transactions: Tx[], rules: Rule[]): Raw[] {
   const ruleOf = new Map(rules.map((r) => [r.merchantKey, r]))
@@ -120,6 +129,7 @@ function collect(transactions: Tx[], rules: Rule[]): Raw[] {
     if (t.date > raw.last) raw.last = t.date
     if (t.manual) continue
     raw.typed = false
+    if (hasWholeName(t)) raw.whole = true
     if (t.category !== UNKNOWN && t.date >= (raw.known?.date ?? '')) raw.known = { date: t.date, category: t.category }
   }
   for (const rule of rules) {
@@ -136,15 +146,17 @@ export function groupPayees(transactions: Tx[], rules: Rule[]): Map<string, Paye
   const list = collect(transactions, rules)
 
   const bankOf = new Map(list.map((r) => [r, payeeKey(r.name)]))
-  const cut = list.filter((r) => !r.typed && isCutName(r.name)).sort((a, b) => b.merchantKey.length - a.merchantKey.length)
+  const cut = list.filter((r) => !r.typed && !r.whole && isCutName(r.name)).sort((a, b) => b.merchantKey.length - a.merchantKey.length)
   for (const r of cut) {
     const full = only(new Set(fullNames(r, list, bankOf).map((o) => bankOf.get(o)!)))
     if (full) bankOf.set(r, full)
   }
 
+  const called = new Map(list.filter((r) => !r.rule.alias).map((r) => [givenKey(r.name), bankOf.get(r)!]))
+  const givenId = (alias: string) => called.get(givenKey(alias)) ?? givenKey(alias)
   const given = new Map<string, Set<string>>()
-  for (const r of list) if (r.rule.alias) addTo(given, bankOf.get(r)!, payeeKey(r.rule.alias))
-  const idOf = (r: Raw) => (r.rule.alias ? payeeKey(r.rule.alias) : (only(given.get(bankOf.get(r)!)) ?? bankOf.get(r)!))
+  for (const r of list) if (r.rule.alias) addTo(given, bankOf.get(r)!, givenId(r.rule.alias))
+  const idOf = (r: Raw) => (r.rule.alias ? givenId(r.rule.alias) : (only(given.get(bankOf.get(r)!)) ?? bankOf.get(r)!))
 
   const stores = new Map<string, Set<string>>()
   for (const r of list) if (r.rule.store) addTo(stores, idOf(r), r.rule.store)

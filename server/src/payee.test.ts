@@ -15,7 +15,10 @@ const NAMES = [
   'סלולר אחד עסקים', 'חברת חשמל', 'חברת החשמל לישראל בע״מ', 'Stream.com/Bill', 'STREAM COM BILL', 'משלוחי ערב 8840121',
   'משלוחי ערב 9310077', '1234567', '***', 'ועד הבית',
 ]
-const ALIASES = ['ארנונה', 'הארנונה שלנו', 'סלולר', 'סלולר אחד', 'ועד הבית', 'עירית אלון ארנונה']
+const ALIASES = [
+  'ארנונה', 'הארנונה שלנו', 'סלולר', 'סלולר אחד', 'ועד הבית', 'עירית אלון ארנונה', 'ביטוח רכב 1234567', 'ביטוח רכב 7654321',
+  'משלוחי ערב', 'משלוחי ערב 8840121', 'עירית האלון מי',
+]
 
 /** מחולל קבוע, כדי שכישלון יחזור על עצמו */
 function dice(seed: number) {
@@ -42,6 +45,7 @@ function household(seed: number) {
       category: pick(['other', 'housing', 'shopping', 'communication']),
       necessity: 'semi',
       ...(roll(6) ? {} : { manual: true }),
+      ...(roll(3) ? {} : { sightings: ['cal', 'bank', 'unknown'].filter(() => roll(2)).map((format) => ({ file: format, format, importedAt: '' })) }),
     } as Transaction
   })
   const keys = [...new Set([...transactions.map((t) => t.merchantKey), normalize(bankName())])]

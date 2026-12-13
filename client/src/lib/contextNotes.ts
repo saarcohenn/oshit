@@ -77,6 +77,25 @@ export function splitEvents(
   return { everyday, events }
 }
 
+/**
+ * ממה קוראים חיובים קבועים: השגרה, ובתוך אירוע גם בית עסק שמחייב אתכם מחוץ לו.
+ *
+ * הקשר על קטגוריה שלמה ("טלפון חדש" בתקשורת) לוקח מהשגרה גם את חשבון הסלולר של אותו
+ * חודש, ובלי זה הוא נראה כאילו הופסק.
+ */
+export function repeatingRows(
+  transactions: Transaction[],
+  { everyday, events }: Pick<ReturnType<typeof splitEvents>, 'everyday' | 'events'>,
+): Transaction[] {
+  const kept = new Set(everyday)
+  const usual = new Set(everyday.map((t) => t.merchantKey))
+  for (const { note, transactions: list } of events) {
+    if (!note || note.merchantKey) continue
+    for (const t of list) if (!t.oneOff && usual.has(t.merchantKey)) kept.add(t)
+  }
+  return transactions.filter((t) => kept.has(t))
+}
+
 /** ההקשרים שמסבירים את החודש — מה שמוצג לצד המספרים שלו */
 export function notesForMonth(notes: ContextNote[], month: string): ContextNote[] {
   return notes.filter((n) => (n.effect === 'info' || n.effect === 'one_time') && noteCovers(n, month))

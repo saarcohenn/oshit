@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import type { Income } from '../types'
 import { newNote } from '../lib/contextNotes'
 import { dotted, ils, ilsExact, monthLabel, shortDate } from '../lib/format'
-import { tr, trf } from '../lib/i18n'
-import { NOT_IN_BANK, type IncomeBook, type IncomeLine, type IncomeSource } from '../lib/income'
+import { isolate, tr, trf } from '../lib/i18n'
+import { countedIn, NOT_IN_BANK, type IncomeBook, type IncomeLine, type IncomeSource } from '../lib/income'
 import { addMonths, newIncome } from '../lib/plan'
 import type { NoteTools } from './ContextNotes'
 import { IconChevron, IconPlus } from './Icons'
@@ -46,12 +46,18 @@ export function incomeOrigin(lines: IncomeLine[]): string {
 export default function IncomeCard({ month, monthOptions, incomes, book, notes, onSetIncomes, onImport }: Props) {
   const { readOnly } = notes
   const [open, setOpen] = useState<string | null>(null)
+  /** הכנסה ← המקור ששאלנו עליו. שאלה שנענתה נשארת עם התשובה, כדי שאפשר יהיה להתחרט */
+  const [answered, setAnswered] = useState<ReadonlyMap<string, string>>(new Map())
 
   const lines = book.lines(month)
   const total = lines.reduce((s, l) => s + l.amount, 0)
   const onScreen = new Set(lines.map((l) => l.income?.id))
+  /*
+   * מה שהוזן ואין לו שורה משלו. מי שמזין כל חודש בנפרד צובר עשרות כאלה, ולכן מה ששייך
+   * לחודש אחר מופיע רק בחודש שלו. השורה הפתוחה נשארת, גם אם החודש שלה הוחלף עכשיו.
+   */
   const elsewhere = incomes
-    .filter((i) => !onScreen.has(i.id))
+    .filter((i) => !onScreen.has(i.id) && (i.kind === 'recurring' || i.month === month || i.id === open))
     .map((income): IncomeLine => ({
       key: income.id,
       name: income.name,
@@ -89,28 +95,45 @@ export default function IncomeCard({ month, monthOptions, incomes, book, notes, 
       )
       return
     }
-    if (source) onSetIncomes([...incomes, { ...fromSource(source), ...change }])
+    // השם שעל השורה יכול להגיע מחודש אחר, ושינוי של שדה אחד לא מוחק אותו
+    if (source) onSetIncomes([...incomes, { ...fromSource(source), name: line.name, owner: line.owner ?? '', ...change }])
+  }
+
+  /** המקור שהותאם להכנסה לפי הסכום בלבד, כל עוד לא בחרו בעצמם מקור אחר */
+  function askAbout({ income, source }: IncomeLine): IncomeSource | undefined {
+    if (!income || readOnly) return undefined
+    if (book.unsure.has(income.id)) return source
+    const asked = book.sources.find((s) => s.key === answered.get(income.id))
+    return asked && (income.bankKey === asked.key || income.bankKey === NOT_IN_BANK) ? asked : undefined
   }
 
   /** רשומה למקור שנלמד מהקובץ. הסכום שלה נחוץ רק אם הקובץ יפסיק להגיע */
-  const fromSource = (source: IncomeSource): Income => ({
-    ...newIncome(uid()),
-    name: source.name,
-    amount: Math.round(source.typical),
-    bankKey: source.key,
-    ...(source.regular ? {} : { kind: 'oneoff' as const, month: [...source.byMonth.keys()].sort().pop() }),
-  })
+  function fromSource(source: IncomeSource): Income {
+    const income = { ...newIncome(uid()), name: source.name, amount: Math.round(source.typical), bankKey: source.key }
+    if (source.regular) return income
+    const arrived = source.byMonth.has(month) ? month : [...source.byMonth.keys()].sort().pop()!
+    return { ...income, kind: 'oneoff', month: arrived, amount: Math.round(source.byMonth.get(arrived)!) }
+  }
 
   const rowProps = { month, monthOptions, book, readOnly, onPatch: patch }
   const row = (line: IncomeLine, here = true) => {
-    const ids = [line.key, line.income?.id, line.source?.key]
+    const ids = here ? [line.key, line.income?.id, line.source?.key] : [line.key]
     const isOpen = !!open && ids.includes(open)
+    const asked = askAbout(line)
     return (
       <IncomeRow
-        key={line.source?.key ?? line.key}
+        // התשובה מחליפה את המקור של השורה, והכפתור שנלחץ צריך להישאר במקומו. ומחוץ לרשימה
+        // של החודש יכולות להיות כמה הכנסות של אותו מקור
+        key={asked || !here ? line.income!.id : (line.source?.key ?? line.key)}
         line={line}
         here={here}
+        counted={here ? undefined : countedIn(line.income!, lines, book)}
         open={isOpen}
+        asked={asked}
+        onAnswer={(bankKey) => {
+          setAnswered(new Map(answered).set(line.income!.id, asked!.key))
+          patch(line, { bankKey })
+        }}
         onToggle={() => setOpen(isOpen ? null : line.key)}
         onRemove={line.income && (() => onSetIncomes(incomes.filter((i) => i.id !== line.income!.id)))}
         onReject={
@@ -174,7 +197,7 @@ export default function IncomeCard({ month, monthOptions, incomes, book, notes, 
 
       {elsewhere.length > 0 && (
         <details className="fold" open={elsewhere.some((l) => l.key === open) || undefined}>
-          <summary>{trf('הכנסות שלא נספרות ב{month} ({n})', { month: monthLabel(month), n: elsewhere.length })}</summary>
+          <summary>{trf('עוד הכנסות שהזנתם ({n})', { n: elsewhere.length })}</summary>
           <ul className="income-list">{elsewhere.map((line) => row(line, false))}</ul>
         </details>
       )}
@@ -215,37 +238,52 @@ export default function IncomeCard({ month, monthOptions, incomes, book, notes, 
 
 interface RowProps {
   line: IncomeLine
-  /** נספרת בחודש שעל המסך */
+  /** יש לה שורה משלה בחודש שעל המסך */
   here: boolean
+  /** השורה שכבר סופרת את הכסף הזה */
+  counted?: IncomeLine
   month: string
   monthOptions: string[]
   book: IncomeBook
   open: boolean
   readOnly: boolean
+  /** המקור ששואלים אם הוא אותו כסף */
+  asked?: IncomeSource
+  onAnswer: (bankKey: string | undefined) => void
   onToggle: () => void
   onPatch: (line: IncomeLine, change: Partial<Income>) => void
   onRemove?: () => void
   onReject?: () => void
 }
 
-function IncomeRow({ line, here, month, monthOptions, book, open, readOnly, onToggle, onPatch, onRemove, onReject }: RowProps) {
+function IncomeRow({
+  line, here, counted, month, monthOptions, book, open, readOnly, asked, onAnswer, onToggle, onPatch, onRemove, onReject,
+}: RowProps) {
   const { income, source, origin } = line
   const name = line.name.trim() || source?.name || tr('הכנסה בלי שם')
-  const arrived = source?.rows.get(month)?.[0]
-  const when =
-    origin === 'bank' && arrived
-      ? trf('נכנס ב-{date}', { date: shortDate(arrived.date) })
-      : origin === 'expected'
-        ? tr('הסכום הצפוי לפי החודשים הקודמים')
-        : !here && source && !source.excluded
-          ? tr('לא נכנס לחשבון בחודש הזה')
-          : income?.kind === 'oneoff'
-            ? monthLabel(income.month ?? month)
-            : tr('כל חודש')
+  const credits = (origin === 'bank' && source?.rows.get(month)) || []
+  const when = () => {
+    const date = shortDate(credits.reduce((last, m) => (m.date > last ? m.date : last), ''))
+    if (credits.length > 1) return trf('{n} זיכויים, האחרון ב-{date}', { n: credits.length, date })
+    if (credits.length) return trf('נכנס ב-{date}', { date })
+    if (origin === 'expected') return tr('הסכום הצפוי לפי החודשים הקודמים')
+    if (counted) return trf('כבר נספר למעלה, בשורה של {name}', { name: isolate(counted.name.trim() || tr('הכנסה בלי שם')) })
+    if (!here && source && !source.excluded && income?.kind === 'recurring') return tr('לא נכנס לחשבון בחודש הזה')
+    return income?.kind === 'oneoff' ? monthLabel(income.month ?? month) : tr('כל חודש')
+  }
 
-  /* כל מקור בקובץ מתאר הכנסה אחת לכל היותר */
-  const taken = new Set([...book.matches].filter(([id]) => id !== income?.id).map(([, s]) => s.key))
-  const options = book.sources.filter((s) => !s.excluded && !taken.has(s.key))
+  const choice = (bankKey: string, label: string) => {
+    const chosen = income?.bankKey === bankKey
+    return (
+      <button
+        className={`chip ${chosen ? 'active' : ''}`}
+        aria-pressed={chosen}
+        onClick={() => onAnswer(chosen ? undefined : bankKey)}
+      >
+        {label}
+      </button>
+    )
+  }
 
   return (
     <li className={`income-row ${open ? 'open' : ''}`}>
@@ -254,26 +292,39 @@ function IncomeRow({ line, here, month, monthOptions, book, open, readOnly, onTo
           <b>
             <bdi>{name}</bdi>
           </b>
-          <small>{dotted(line.owner, when)}</small>
+          <small>{dotted(line.owner, when())}</small>
         </span>
         <span className={`note-tag ${origin === 'bank' ? 'event' : ''}`}>{tr(ORIGIN[origin])}</span>
         <span className="income-sum">{ils(line.amount)}</span>
         <IconChevron size={16} className={`chev ${open ? 'open' : ''}`} />
       </button>
 
+      {asked && income && (
+        <div className="income-ask">
+          <span>
+            {trf('הזנתם {sum} ביד. זה אותו כסף כמו {name} בעו״ש?', { sum: ils(income.amount), name: isolate(asked.name) })}
+          </span>
+          <span className="maybe-answer">
+            {choice(asked.key, tr('אותו כסף'))}
+            {choice(NOT_IN_BANK, tr('הכנסה נוספת'))}
+          </span>
+        </div>
+      )}
+
       {open && (
         <div className="income-body">
           <fieldset className="income-fields" disabled={readOnly}>
             <CommitField
               label={tr('שם')}
-              value={income?.name ?? ''}
+              value={income ? income.name : line.name === source?.name ? '' : line.name}
               placeholder={source?.name ?? tr('למשל: משכורת, בונוס')}
               autoFocus={!!income && !income.name && !source}
               onCommit={(value) => onPatch(line, { name: value })}
             />
             <CommitField
               label={tr('של מי')}
-              value={income?.owner ?? ''}
+              // שורה של שני בני הזוג נקראת על שם שניהם, והשדה עורך הכנסה אחת
+              value={(income ? income.owner : line.owner) ?? ''}
               placeholder={tr('שם בן או בת הבית')}
               onCommit={(value) => onPatch(line, { owner: value })}
             />
@@ -318,11 +369,13 @@ function IncomeRow({ line, here, month, monthOptions, book, open, readOnly, onTo
                           ? trf('{name} (זוהה לבד)', { name: source.name })
                           : tr('זיהוי אוטומטי')}
                       </option>
-                      {options.map((s) => (
-                        <option key={s.key} value={s.key}>
-                          {s.name}
-                        </option>
-                      ))}
+                      {book.sources
+                        .filter((s) => !s.excluded)
+                        .map((s) => (
+                          <option key={s.key} value={s.key}>
+                            {s.name}
+                          </option>
+                        ))}
                       <option value={NOT_IN_BANK}>{tr('לא מגיעה לחשבון הזה')}</option>
                     </select>
                   </label>

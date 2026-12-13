@@ -82,11 +82,42 @@ describe('resolveProposal', () => {
     const result = resolve({ type: 'goal', status: 'open', name: 'סלון', amount: 12000, emoji: '🔨', month: null }, s)
     expect(result.updates).toBe(true)
     expect(result.apply!(s).goals).toEqual([
-      { id: 'g1', name: 'סלון', emoji: '🛋️', targetAmount: 12000, paidManual: 700, targetMonth: '2027-02', done: false },
+      { id: 'g1', name: 'סלון', emoji: '🛋️', targetAmount: 12000, paidManual: 700, targetMonth: '2027-02' },
     ])
     const fresh = resolve({ type: 'goal', status: 'open', name: 'ספה', amount: 6000, emoji: '🛋️', month: '2027-01' })
     expect(fresh.updates).toBe(false)
     expect(fresh.apply!(state()).goals[0]).toMatchObject({ name: 'ספה', targetAmount: 6000, targetMonth: '2027-01', paidManual: 0 })
+  })
+
+  it('יעד שכבר הושג נשאר בהיסטוריה, ויעד חדש באותו שם מתחיל מאפס', () => {
+    const past = { id: 'g', name: 'חופשה', emoji: '🏖️', targetAmount: 9000, paidManual: 9000, done: true }
+    const s = state({ goals: [past] })
+    const result = resolve({ type: 'goal', status: 'open', name: 'חופשה', emoji: '🏖️', amount: 12000, month: '2027-07' }, s)
+    expect(result.updates).toBe(false)
+    expect(result.apply!(s).goals).toMatchObject([{ name: 'חופשה', targetAmount: 12000, paidManual: 0 }, past])
+  })
+
+  it('הכנסה חד-פעמית מתעדכנת רק באותו חודש', () => {
+    const june = { id: 'i', name: 'בונוס', amount: 5000, kind: 'oneoff' as const, month: '2026-06' }
+    const s = state({ incomes: [june] })
+    const bonus = (month: string) => resolve({ type: 'income', status: 'open', name: 'בונוס', amount: 8000, kind: 'oneoff', month }, s)
+    expect(bonus('2026-12').updates).toBe(false)
+    expect(bonus('2026-12').apply!(s).incomes).toMatchObject([{ amount: 8000, month: '2026-12' }, june])
+    expect(bonus('2026-06').updates).toBe(true)
+    expect(bonus('2026-06').apply!(s).incomes).toEqual([{ ...june, amount: 8000 }])
+  })
+
+  it('אירוע על בית עסק שלא נמצא לא חל על כל הקטגוריה, ואפשר רק לערוך אותו', () => {
+    const note = (effect: 'one_time' | 'info', merchant: string) =>
+      resolve(
+        { type: 'context_note', status: 'open', text: 'קנינו ספה', effect, category: 'ריהוט ובית', merchant, fromMonth: '2026-12', toMonth: null, amount: null },
+        state(),
+        [tx('שופרסל דיל'), tx('שופרסל אונליין')],
+      )
+    expect(note('one_time', 'איקאה')).toMatchObject({ apply: null, problem: 'merchant', note: { text: 'קנינו ספה', category: 'furniture' } })
+    expect(note('one_time', 'שופרסל')).toMatchObject({ apply: null, problem: 'merchants' })
+    // עובדה כללית לא מוציאה כלום מהממוצעים, ולכן אין סיבה לעכב אותה
+    expect(note('info', 'איקאה').apply).not.toBeNull()
   })
 
   it('תקציב מחליף את הקודם של אותה קטגוריה', () => {
