@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react'
-import { EN } from './translations'
 
 export type Lang = 'he' | 'en'
 
@@ -15,6 +14,19 @@ export const LANGS: Array<{ id: Lang; label: string; dir: 'rtl' | 'ltr' }> = [
 
 const dirOf = (lang: Lang) => (lang === 'he' ? 'rtl' : 'ltr')
 
+/**
+ * המילונים נטענים לפי דרישה, וכל אחד נארז בחבילה נפרדת.
+ *
+ * לעברית אין מילון — המפתח הוא הטקסט העברי עצמו — ולכן דובר עברית אינו מוריד
+ * אף מילון, והחבילה הראשית אינה גדלה עם כל שפה שתיווסף כאן.
+ */
+const DICTS: Record<Exclude<Lang, 'he'>, () => Promise<Record<string, string>>> = {
+  en: () => import('./translations').then((m) => m.EN),
+}
+
+/** המילון של השפה הפעילה; null בעברית, וגם כשטעינת המילון נכשלה */
+let dict: Record<string, string> | null = null
+
 function load(): Lang {
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
@@ -26,9 +38,28 @@ function load(): Lang {
 }
 
 let current: Lang = load()
+/** השפה שנבחרה אחרונה, גם אם המילון שלה עוד בדרך */
+let pending: Lang = current
 const listeners = new Set<() => void>()
 
+const notify = () => {
+  for (const listener of listeners) listener()
+}
+
 export const getLang = (): Lang => current
+
+/**
+ * מביא את המילון של שפה. שגיאת רשת אינה מפילה את ההחלפה: בלי מילון המסך מציג
+ * עברית, וזה אותו מצב מוכר של תרגום חלקי.
+ */
+async function dictFor(lang: Lang): Promise<Record<string, string> | null> {
+  if (lang === 'he') return null
+  try {
+    return await DICTS[lang]()
+  } catch {
+    return null
+  }
+}
 
 /**
  * מחיל את השפה על מסמך ה-HTML.
@@ -37,7 +68,7 @@ export const getLang = (): Lang => current
  * ה-CSS הלוגיות שכל הפריסה בנויה עליהן, ולכן די בהחלפת dir כדי שהמסך
  * כולו יתהפך בלי גיליון סגנונות שני.
  */
-export function applyLang(lang: Lang) {
+function applyLang(lang: Lang) {
   current = lang
   const root = document.documentElement
   root.lang = lang
@@ -47,11 +78,34 @@ export function applyLang(lang: Lang) {
   } catch {
     // אחסון חסום — הבחירה תקפה עד לרענון
   }
-  for (const listener of listeners) listener()
+  notify()
 }
 
-export function setLang(lang: Lang) {
-  if (lang === current) return
+/**
+ * מחיל את הכיווניות מיד, ומחזיר הבטחה שנפתרת כשהמילון בידיים.
+ *
+ * מסך ההזדהות מוצג עוד לפני שהאפליקציה נטענת, ולכן הכיוון נקבע כאן בלי
+ * להמתין; הרינדור הראשון הוא שממתין למילון, אחרת דובר אנגלית רואה הבהוב
+ * של עברית.
+ */
+export function initLang(): Promise<void> {
+  applyLang(current)
+  return dictFor(current).then((loaded) => {
+    if (pending === current) dict = loaded
+  })
+}
+
+/**
+ * מחליף שפה. המילון נטען לפני שהשפה מוחלת, כדי שהטקסט והכיווניות יתהפכו
+ * יחד ולא ייראה רגע של עברית בפריסה שמאל-לימין.
+ */
+export async function setLang(lang: Lang): Promise<void> {
+  if (lang === pending) return
+  pending = lang
+  const loaded = await dictFor(lang)
+  // בחירה חדשה שעקפה אותנו בזמן הטעינה גוברת
+  if (pending !== lang) return
+  dict = loaded
   applyLang(lang)
 }
 
@@ -74,7 +128,7 @@ export function useLang(): Lang {
  */
 export function tr(hebrew: string): string {
   if (current === 'he') return hebrew
-  return EN[hebrew] ?? hebrew
+  return dict?.[hebrew] ?? hebrew
 }
 
 /** גרסת תבנית: trf('נמצאו {n} עסקאות', { n: 12 }) */

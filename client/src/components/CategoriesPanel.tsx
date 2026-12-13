@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Category, Necessity, Transaction } from '../types'
 import { FALLBACK_CATEGORY, NECESSITIES, NECESSITY_LABEL } from '../lib/categories'
 import { ils } from '../lib/format'
-import { tr } from '../lib/i18n'
+import { tr, trf } from '../lib/i18n'
 
 interface Props {
   categories: Category[]
@@ -38,7 +38,7 @@ export default function CategoriesPanel({ categories, transactions, onChange, on
   }
 
   function add() {
-    const name = prompt('שם הקטגוריה החדשה:')
+    const name = prompt(tr('שם הקטגוריה החדשה:'))
     if (name === null) return
     const trimmed = name.trim()
     if (!trimmed) return
@@ -72,8 +72,9 @@ export default function CategoriesPanel({ categories, transactions, onChange, on
     const used = usage.get(cat.id)
     if (used?.count) {
       const target = prompt(
-        `ל"${cat.name}" משויכות ${used.count} עסקאות.\n` +
-          `לאן להעביר אותן? הקלידו שם קטגוריה קיימת, או השאירו ריק כדי להעביר ל"שונות".`,
+        trf('ל"{name}" משויכות {n} עסקאות.', { name: cat.name, n: used.count }) +
+          '\n' +
+          tr('לאן להעביר אותן? הקלידו שם קטגוריה קיימת, או השאירו ריק כדי להעביר ל"שונות".'),
         '',
       )
       if (target === null) return
@@ -81,7 +82,7 @@ export default function CategoriesPanel({ categories, transactions, onChange, on
         (c) => c.id !== cat.id && c.name.trim() === target.trim(),
       )
       onReassign(cat.id, match?.id ?? FALLBACK_CATEGORY)
-    } else if (!confirm(`למחוק את הקטגוריה "${cat.name}"?`)) {
+    } else if (!confirm(trf('למחוק את הקטגוריה "{name}"?', { name: cat.name }))) {
       return
     }
     onChange(categories.filter((c) => c.id !== cat.id).map((c, i) => ({ ...c, sortOrder: i })))
@@ -96,7 +97,7 @@ export default function CategoriesPanel({ categories, transactions, onChange, on
           <div>
             <div className="card-title">{tr('🏷️ קטגוריות')}</div>
             <div className="card-sub" style={{ marginBottom: 0 }}>
-              {categories.length} קטגוריות · לחיצה על שורה פותחת את מילות המפתח שלה
+              {trf('{n} קטגוריות · לחיצה על שורה פותחת את מילות המפתח שלה', { n: categories.length })}
             </div>
           </div>
           <button className="btn ghost spacer" onClick={add}>{tr('+ קטגוריה חדשה')}</button>
@@ -183,7 +184,7 @@ export default function CategoriesPanel({ categories, transactions, onChange, on
                               className={`swatch ${cat.color === c ? 'on' : ''}`}
                               style={{ background: c }}
                               onClick={() => patch(cat.id, { color: c })}
-                              aria-label={`צבע ${c}`}
+                              aria-label={trf('צבע {n}', { n: c })}
                             />
                           ))}
                         </div>
@@ -196,7 +197,7 @@ export default function CategoriesPanel({ categories, transactions, onChange, on
                           className="link-btn"
                           onClick={() => setExpanded(isOpen ? null : cat.id)}
                         >
-                          {isOpen ? 'סגירה' : `מילות מפתח (${cat.keywords.length})`}
+                          {isOpen ? tr('סגירה') : trf('מילות מפתח ({n})', { n: cat.keywords.length })}
                         </button>
                         {!cat.isFallback && (
                           <button
