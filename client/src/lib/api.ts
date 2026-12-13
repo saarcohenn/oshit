@@ -99,7 +99,11 @@ export const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toStri
 
 /** נזרקת כשמכשיר אחר שינה את הנתונים בין הטעינה לשמירה */
 export class ConflictError extends Error {
-  constructor(public currentVersion: number) {
+  constructor(
+    public currentVersion: number,
+    /** הגרסה שבשרת היא שמירה שלנו, שהתשובה עליה אבדה בדרך */
+    public own = false,
+  ) {
     super(tr('הנתונים שונו ממכשיר אחר'))
   }
 }
@@ -138,8 +142,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   })
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string; currentVersion?: number }
-    if (res.status === 409) throw new ConflictError(body.currentVersion ?? 0)
+    const body = (await res.json().catch(() => ({}))) as { error?: string; currentVersion?: number; own?: boolean }
+    // התנגשות היא רק 409 שאומר מה הגרסה. אחרת התשובה נקטעה באמצע ואי אפשר לדעת
+    // של מי הגרסה, או שזה סירוב אחר לגמרי (דוא״ל שכבר רשום), ויש לו הודעה משלו
+    if (res.status === 409 && body.currentVersion !== undefined) throw new ConflictError(body.currentVersion, body.own)
     if (res.status === 401) {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
       throw new UnauthorizedError()
@@ -312,10 +318,11 @@ export const api = {
   agentsDemo: (id: string) =>
     request<{ ok: true; alreadyRunning: boolean }>(`/households/${id}/agents/demo`, { method: 'POST' }),
 
-  putState: (id: string, state: AppState, version: number) =>
+  putState: (id: string, state: AppState, version: number, signal?: AbortSignal) =>
     request<{ ok: true; version: number }>(`/households/${id}/state`, {
       method: 'PUT',
       body: JSON.stringify({ ...state, version }),
+      signal,
     }),
 
   importState: (id: string, payload: unknown) =>

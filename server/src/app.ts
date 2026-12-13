@@ -471,19 +471,39 @@ households.get('/:id/state', member(), (req, res) => {
   res.json({ ...readState(pathParam(req.params.id)), version: readVersion(pathParam(req.params.id)) })
 })
 
+/**
+ * השמירה האחרונה בכל משק בית: מי שלח אותה, על איזו גרסה, ומה נוצר ממנה.
+ *
+ * תשובה יכולה לאבוד בדרך אחרי שהשמירה כבר נכתבה, למשל כשהטלפון מאבד קליטה.
+ * המכשיר ינסה שוב על הגרסה שהוא מכיר, ויתנגש עם עצמו. כאן השרת יודע לומר לו
+ * שזו הכתיבה שלו, כדי שימשיך ממנה במקום לוותר על מה שנערך מאז.
+ *
+ * זה מידע בלבד: שמירה על גרסה ישנה נדחית בכל מקרה. לו הייתה מתקבלת, בקשה
+ * שהתעכבה ברשת ומגיעה אחרי הניסיון החוזר הייתה דורסת אותו במצב ישן יותר.
+ *
+ * בזיכרון ולא במסד: אחרי הפעלה מחדש התשובה היא התנגשות רגילה.
+ */
+const lastSaves = new Map<string, { clientId: string; base: number; version: number }>()
+
 households.put('/:id/state', member('editor'), (req, res) => {
   const id = pathParam(req.params.id)
+  const clientId = String(req.headers['x-client-id'] ?? '')
   const { version, ...rest } = req.body ?? {}
+  const base = typeof version === 'number' ? version : undefined
   try {
-    const next = writeState(id, rest, typeof version === 'number' ? version : undefined)
-    broadcastVersion(id, next, String(req.headers['x-client-id'] ?? ''))
+    const next = writeState(id, rest, base)
+    if (clientId && base !== undefined) lastSaves.set(id, { clientId, base, version: next })
+    broadcastVersion(id, next, clientId)
     res.json({ ok: true, version: next, listeners: connectedCount(id) })
   } catch (err) {
     if (err instanceof VersionConflict) {
+      const last = lastSaves.get(id)
       // מכשיר אחר כתב בינתיים. הלקוח יטען מחדש במקום לדרוס
       return res.status(409).json({
         error: 'הנתונים שונו ממכשיר אחר',
         currentVersion: err.current,
+        // בין הגרסה שהמכשיר מכיר לנוכחית יש רק כתיבה אחת, והיא שלו
+        own: last?.clientId === clientId && last.base === base && last.version === err.current,
       })
     }
     console.error('שמירת המצב נכשלה', err)
@@ -706,7 +726,7 @@ households.put('/:id/agents/budget', member('owner'), (req, res) => {
  * הדגמה — אותו צינור, בלי מודל ובלי עלות. לבעלים בלבד, כמו כל הפעלה.
  *
  * הדגמה שכבר רצה אינה שגיאה: המשתמש ביקש לראות הדגמה, והיא רצה. וגם לא
- * 409 — הלקוח מפרש כל 409 כהתנגשות גרסאות ומטעין מחדש את משק הבית.
+ * 409, ששמור במשקי בית להתנגשות גרסאות.
  */
 households.post('/:id/agents/demo', member('owner'), (req, res) => {
   const started = startDemo(pathParam(req.params.id))
@@ -723,7 +743,7 @@ households.post('/:id/agents/:agent/run', member('owner'), (req, res) => {
   if (!def) return res.status(404).json({ error: 'סוכן לא מוכר' })
   if (!def.enabled) return res.status(400).json({ error: 'הסוכן כבוי' })
   const result = enqueueRun(pathParam(req.params.id), agent, req.user!.id)
-  // 503 ולא 409: הלקוח מפרש כל 409 כהתנגשות גרסאות
+  // 503 ולא 409, ששמור במשקי בית להתנגשות גרסאות
   if (!result.ok) return res.status(503).json({ error: 'שירות הסוכנים לא מוגדר בשרת הזה' })
   res.status(202).json(result)
 })
