@@ -148,8 +148,15 @@ export function readState(householdId: string): HouseholdState {
     transactions,
     accountMovements,
     annotations,
+    /*
+     * רק תקציבים של קטגוריות שקיימות. לתקציב של קטגוריה שנמחקה אין שורה
+     * בשום מסך, ולכן הוא לא יוצא מכאן — לא ללקוח, לא לייצוא ולא לסוכנים.
+     * שורה כזו שכבר שמורה נמחקת בשמירה הבאה (ראו writeState).
+     */
     budgets: q(
-      `SELECT category, limit_amount AS "limit" FROM budgets WHERE household_id = ?`,
+      `SELECT b.category, b.limit_amount AS "limit" FROM budgets b
+       WHERE b.household_id = ?
+         AND EXISTS (SELECT 1 FROM categories c WHERE c.household_id = b.household_id AND c.id = b.category)`,
     ),
     merchantRules: q(
       `SELECT merchant_key AS merchantKey, category, necessity, alias, frequency
@@ -164,14 +171,22 @@ export function readState(householdId: string): HouseholdState {
     importedFiles: q(
       `SELECT file_name AS name FROM imported_files WHERE household_id = ? ORDER BY imported_at ASC`,
     ).map((f) => f.name),
+    /*
+     * בסדר השמירה (rowid): ‏writeState מכניס את השורות לפי הסדר של הלקוח.
+     * בלי ORDER BY הן חזרו לפי המפתח הראשי, כלומר לפי המזהה האקראי, והכנסה
+     * חדשה שנוספה בראש הרשימה קפצה למקום אחר בטעינה הבאה.
+     */
     incomes: q(
-      `SELECT id, name, amount, kind, month, owner FROM incomes WHERE household_id = ?`,
+      `SELECT id, name, amount, kind, month, from_month AS fromMonth, to_month AS toMonth, owner
+       FROM incomes WHERE household_id = ? ORDER BY rowid`,
     ).map((i) => ({
       id: i.id,
       name: i.name,
       amount: i.amount,
       kind: i.kind,
       ...(i.month ? { month: i.month } : {}),
+      ...(i.fromMonth ? { fromMonth: i.fromMonth } : {}),
+      ...(i.toMonth ? { toMonth: i.toMonth } : {}),
       ...(i.owner ? { owner: i.owner } : {}),
     })),
     goals: q(
@@ -268,10 +283,10 @@ export const writeState = db.transaction((
     const ins = db.prepare(`
       INSERT INTO transactions (id, household_id, card, merchant, merchant_key, date, charge_date,
         amount, original_amount, currency, kind, installment_current, installment_total,
-        category, necessity, source, sightings, manual, paid_via)
+        category, necessity, source, sightings, manual, paid_via, one_off, person)
       VALUES (@id, @householdId, @card, @merchant, @merchantKey, @date, @chargeDate,
         @amount, @originalAmount, @currency, @kind, @ic, @it,
-        @category, @necessity, @source, @sightings, @manual, @paidVia)`)
+        @category, @necessity, @source, @sightings, @manual, @paidVia, @oneOff, @person)`)
     for (const t of state.transactions as Row[]) {
       ins.run({
         id: t.id,
@@ -347,6 +362,19 @@ export const writeState = db.transaction((
     for (const b of state.budgets as Row[]) ins.run(householdId, b.category, b.limit)
   }
 
+  /*
+   * תקציב קיים רק לצד הקטגוריה שלו. לקוח שעוד רץ בגרסה ישנה, או גיבוי, יכולים
+   * לשלוח תקציב של קטגוריה שנמחקה — והוא נמחק כאן במקום להישאר בטבלה. זה לא
+   * רק סדר: קטגוריית ברירת מחדל שנמחקה חוזרת באותו מזהה בהחלפת סוג
+   * (changeKind), והייתה חוזרת יחד עם התקציב הישן שלה.
+   */
+  if (state.categories || state.budgets) {
+    db.prepare(
+      `DELETE FROM budgets WHERE household_id = ?
+         AND category NOT IN (SELECT id FROM categories WHERE household_id = ?)`,
+    ).run(householdId, householdId)
+  }
+
   if (state.merchantRules) {
     del('merchant_rules')
     const ins = db.prepare(`
@@ -374,10 +402,21 @@ export const writeState = db.transaction((
   if (state.incomes) {
     del('incomes')
     const ins = db.prepare(`
-      INSERT INTO incomes (id, household_id, name, amount, kind, month, owner)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO incomes (id, household_id, name, amount, kind, month, from_month, to_month, owner)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     for (const i of state.incomes as Row[])
-      ins.run(i.id, householdId, i.name, i.amount ?? 0, i.kind ?? 'recurring', nullIfEmpty(i.month), nullIfEmpty(i.owner))
+      ins.run(
+        i.id,
+        householdId,
+        // name הוא NOT NULL: שורה שהגיעה בלי מקור לא מפילה את שמירת כל משק הבית
+        i.name ?? '',
+        i.amount ?? 0,
+        i.kind ?? 'recurring',
+        nullIfEmpty(i.month),
+        nullIfEmpty(i.fromMonth),
+        nullIfEmpty(i.toMonth),
+        nullIfEmpty(i.owner),
+      )
   }
 
   if (state.goals) {

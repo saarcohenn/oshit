@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AccountMovement,
   Budget,
+  Category,
   CategoryId,
   Frequency,
   MerchantRule,
@@ -13,11 +14,14 @@ import { normalizeMerchant } from './lib/merchant'
 import { betterMerchantName, mergeSightings } from './lib/identity'
 import { exportState } from './lib/storage'
 import { useHouseholdState } from './lib/useHouseholdState'
+import type { SyncStatus } from './lib/sync'
 import { CategoryProvider } from './lib/categoryContext'
 import { setCycleStartDay } from './lib/cycle'
 import { addMonths } from './lib/plan'
-import { api, type AuthUser } from './lib/api'
+import { api, type AuthUser, type InviteInfo } from './lib/api'
 import { availableMonths, summarize, transactionMonth } from './lib/analytics'
+import { budgetsForCategories } from './lib/budgets'
+import { reassignTransactions, withCategories } from './lib/categories'
 import { monthLabel } from './lib/format'
 import { applyTheme, loadTheme, type Theme } from './lib/theme'
 import { tr, trf, useLang } from './lib/i18n'
@@ -34,7 +38,8 @@ import PlanPanel from './components/PlanPanel'
 import AppDrawer from './components/AppDrawer'
 import Sidebar, { type SidebarTab } from './components/Sidebar'
 import AuthScreen from './components/AuthScreen'
-import ShareDialog from './components/ShareDialog'
+import SettingsScreen, { type SettingsSection } from './components/SettingsScreen'
+import { JoinDialog, NewHouseholdDialog } from './components/HouseholdDialogs'
 import { useAuth } from './lib/useAuth'
 import {
   IconBrandOutline,
@@ -169,21 +174,49 @@ export default function App() {
 
   // מפתח לפי מזהה המשתמש: החלפת חשבון מפרקת את כל המצב במקום לגרור
   // אליו נתונים של החשבון הקודם
-  return <AppShell key={auth.user.id} user={auth.user} onLogout={() => void auth.logout()} />
+  return (
+    <AppShell
+      key={auth.user.id}
+      user={auth.user}
+      onLogout={() => void auth.logout()}
+      invite={auth.invite}
+      inviteRejected={auth.inviteRejected}
+      onInviteHandled={auth.clearInvite}
+    />
+  )
 }
 
-function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
+function AppShell({
+  user,
+  onLogout,
+  invite,
+  inviteRejected,
+  onInviteHandled,
+}: {
+  user: AuthUser
+  onLogout: () => void
+  /** קישור הזמנה שנפתח כשכבר מחוברים — מוצג לאישור, לא ממומש לבד */
+  invite: InviteInfo | null
+  inviteRejected: boolean
+  onInviteHandled: () => void
+}) {
   const {
     households,
     activeId,
     state,
     setState,
+    readOnly,
+    blockedAt,
     status,
-    error,
+    loaded,
+    loadError,
+    saveFailure,
     liveAt,
+    conflicts,
+    dismissConflict,
     switchHousehold,
     createHousehold,
-    renameHousehold,
+    updateHousehold,
     deleteHousehold,
     refreshHouseholds,
     pendingLocalImport,
@@ -200,8 +233,22 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
   const [drawerOpen, setDrawerOpen] = useState(false)
   /** החיפוש בכותרת — מוביל למסך העסקאות ומסנן אותו */
   const [query, setQuery] = useState('')
-  /** משק הבית שפתוח כרגע בחלון השיתוף */
-  const [shareId, setShareId] = useState<string | null>(null)
+  /** האפליקציה עצמה, או מסך ההגדרות שמחליף אותה */
+  const [screen, setScreen] = useState<'app' | 'settings'>('app')
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('households')
+  const [dialog, setDialog] = useState<'new' | 'join' | null>(null)
+
+  function openSettings(section: SettingsSection) {
+    setSettingsSection(section)
+    setScreen('settings')
+    setDrawerOpen(false)
+    window.scrollTo(0, 0)
+  }
+
+  // צפייה בלבד: אין מסך ייבוא, וגם לא נשארים בו אם ההרשאה ירדה באמצע
+  useEffect(() => {
+    if (readOnly && tab === 'import') setTab('dashboard')
+  }, [readOnly, tab])
 
   useEffect(() => applyTheme(theme), [theme])
   // מרנדר מחדש כשהשפה מתחלפת. ההחלה על המסמך נעשית ב-main לפני הרינדור הראשון
@@ -509,21 +556,19 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
     setTab('import')
   }
 
-  /** מעביר עסקאות מקטגוריה שנמחקה אל קטגוריה אחרת */
+  /**
+   * שומר את ערכת הקטגוריות, ומנתק תקציבים, יעדים וכללי בית עסק מקטגוריה שהוסרה.
+   *
+   * כל מחיקה של קטגוריה מגיעה לכאן: גם זו שהעבירה קודם עסקאות (reassignCategory)
+   * וגם זו שלא היו לה עסקאות.
+   */
+  function setCategories(categories: Category[]) {
+    setState((prev) => withCategories(prev, categories))
+  }
+
+  /** מעביר עסקאות, וכללי בית עסק, מקטגוריה שנמחקת אל קטגוריה אחרת */
   function reassignCategory(from: CategoryId, to: CategoryId) {
-    setState((prev) => ({
-      ...prev,
-      transactions: prev.transactions.map((t) =>
-        t.category === from ? { ...t, category: to } : t,
-      ),
-      merchantRules: prev.merchantRules.map((r) =>
-        r.category === from ? { ...r, category: to } : r,
-      ),
-      budgets: prev.budgets.filter((b) => b.category !== from),
-      goals: prev.goals.map((g) =>
-        g.linkedCategory === from ? { ...g, linkedCategory: to } : g,
-      ),
-    }))
+    setState((prev) => reassignTransactions(prev, from, to))
   }
 
   /** מעלה לשרת נתונים שנשמרו בגרסה שרצה כולה בדפדפן */
@@ -556,14 +601,13 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
    * מסתירה את מסך העו"ש בדיוק אחרי ייבוא שהצליח.
    */
   const hasData = transactions.length > 0 || state.accountMovements.length > 0
-  const shareHousehold = households.find((h) => h.id === shareId) ?? null
 
   /*
    * מספרים קטנים בסרגל: חריגות תקציב באדום — זה מה שדורש תשומת לב —
    * ומספר העסקאות בחודש בשקט, כהקשר.
    */
   const monthSummary = useMemo(() => summarize(transactions, activeMonth), [transactions, activeMonth])
-  const budgetOverruns = state.budgets.filter((b) => {
+  const budgetOverruns = budgetsForCategories(state.budgets, state.categories).filter((b) => {
     const spent = monthSummary.byCategory.find((c) => c.category === b.category)?.total ?? 0
     return spent > b.limit
   }).length
@@ -574,7 +618,10 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
   const withBadges = (tabs: TabDef[]) => tabs.map((t) => ({ ...t, badge: badges[t.id] }))
   const navGroups = [
     { title: 'מסכים', tabs: withBadges(VIEW_TABS) },
-    { title: 'הגדרות ונתונים', tabs: withBadges(SETUP_TABS) },
+    {
+      title: 'הגדרות ונתונים',
+      tabs: withBadges(readOnly ? SETUP_TABS.filter((t) => t.id !== 'import') : SETUP_TABS),
+    },
   ]
 
   // בטלפון אין סרגל צד, ולכן הכותרת אומרת באיזה מסך אנחנו
@@ -588,6 +635,9 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
   const effectiveDark = theme === 'dark' || (theme === 'auto' && systemDark)
   const monthIndex = months.indexOf(activeMonth)
   const activeHousehold = households.find((h) => h.id === activeId) ?? null
+  /** שם של משק בית אחר מזה שעל המסך. null כשהכוונה למה שרואים, ואין צורך לנקוב בשם */
+  const nameElsewhere = (id: string) =>
+    id === activeId ? null : (households.find((h) => h.id === id)?.name ?? null)
 
   if (status === 'loading' && !households.length) {
     return (
@@ -606,7 +656,7 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
         <div className="empty">
           <h2>{tr('אין חיבור לשרת')}</h2>
           <p>
-            {tr('לא הצלחנו להגיע ל-API של Osh.it.')}{error ? ` (${error})` : ''}
+            {tr('לא הצלחנו להגיע ל-API של Osh.it.')}{loadError ? ` (${loadError})` : ''}
             <br />
             {tr('ודאו שהשרת רץ, ונסו לרענן.')}
           </p>
@@ -618,8 +668,62 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
     )
   }
 
+  const dialogs = (
+    <>
+      {dialog === 'new' && (
+        <NewHouseholdDialog
+          usedColors={households.map((h) => h.color.toLowerCase())}
+          onCreate={(input) => createHousehold(input)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {(dialog === 'join' || invite) && (
+        <JoinDialog
+          invite={dialog === 'join' ? null : invite}
+          onJoined={async (result) => {
+            onInviteHandled()
+            await refreshHouseholds()
+            await switchHousehold(result.householdId)
+          }}
+          onClose={() => {
+            onInviteHandled()
+            setDialog(null)
+          }}
+        />
+      )}
+    </>
+  )
+
+  if (screen === 'settings') {
+    return (
+      <>
+        {dialogs}
+        <SettingsScreen
+          section={settingsSection}
+          onSection={setSettingsSection}
+          onBack={() => setScreen('app')}
+          user={user}
+          onLogout={onLogout}
+          theme={theme}
+          onSetTheme={setTheme}
+          households={{
+            households,
+            activeId,
+            onSwitch: switchHousehold,
+            onNew: () => setDialog('new'),
+            onJoin: () => setDialog('join'),
+            onUpdate: updateHousehold,
+            onDelete: deleteHousehold,
+            onRefresh: refreshHouseholds,
+          }}
+        />
+      </>
+    )
+  }
+
   return (
     <CategoryProvider categories={state.categories}>
+    {dialogs}
     <AppDrawer
       open={drawerOpen}
       onClose={() => setDrawerOpen(false)}
@@ -629,35 +733,26 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
       households={households}
       activeHouseholdId={activeId}
       onSwitchHousehold={(id) => void switchHousehold(id)}
-      onCreateHousehold={(n, e) => void createHousehold(n, e)}
-      onRenameHousehold={(id, n, e) => void renameHousehold(id, n, e)}
-      onDeleteHousehold={(id) => void deleteHousehold(id)}
-      onShareHousehold={(id) => {
-        setShareId(id)
-        setDrawerOpen(false)
-      }}
+      onCreateHousehold={() => setDialog('new')}
+      onOpenSettings={() => openSettings('households')}
       user={user}
       onLogout={onLogout}
       theme={theme}
       onSetTheme={setTheme}
     />
 
-    {shareHousehold && (
-      <ShareDialog
-        household={shareHousehold}
-        onClose={() => setShareId(null)}
-        onChanged={() => void refreshHouseholds()}
-      />
-    )}
-
     <div className="shell">
     <Sidebar
       groups={navGroups}
       activeTab={tab}
       onSelectTab={setTab}
-      household={activeHousehold}
+      households={households}
+      activeHouseholdId={activeId}
+      onSwitchHousehold={(id) => void switchHousehold(id)}
+      onCreateHousehold={() => setDialog('new')}
+      onManageHouseholds={() => openSettings('households')}
       user={user}
-      onOpenSettings={() => setDrawerOpen(true)}
+      onOpenSettings={() => openSettings('account')}
       onLogout={onLogout}
     />
 
@@ -736,7 +831,12 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
         )}
 
         <div className="top-actions">
-          <SyncBadge status={status} error={error} liveAt={liveAt} />
+          <SyncBadge
+            status={status}
+            loadError={loadError}
+            saveFailure={saveFailure && { message: saveFailure.message, elsewhere: nameElsewhere(saveFailure.householdId) }}
+            liveAt={liveAt}
+          />
 
           <div className="seg theme-seg" role="group" aria-label={tr('מצב תצוגה')}>
             <button className={!effectiveDark ? 'on' : ''} aria-pressed={!effectiveDark} onClick={() => setTheme('light')}>
@@ -749,14 +849,34 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
             </button>
           </div>
 
-          <button className="btn import-btn" onClick={() => setTab('import')}>
-            {tr('ייבוא דוח')}
-          </button>
+          {!readOnly && (
+            <button className="btn import-btn" onClick={() => setTab('import')}>
+              {tr('ייבוא דוח')}
+            </button>
+          )}
         </div>
       </header>
 
       <main className="main">
-        {pendingLocalImport() && households.length > 0 && (
+        {/* מפתח לכל התנגשות: הודעה שמופיעה מחדש מהבהבת ומוקראת שוב */}
+        {conflicts.map(({ householdId, at }) => (
+          <ConflictNotice
+            key={`${householdId}-${at}`}
+            elsewhere={nameElsewhere(householdId)}
+            screen={loaded ? 'latest' : status === 'loading' ? 'loading' : 'outdated'}
+            onDismiss={() => dismissConflict(householdId)}
+          />
+        ))}
+        {inviteRejected && (
+          <div className="notice warn notice-row" role="status">
+            <span className="grow">{tr('קישור ההזמנה כבר לא תקף: פג תוקפו, כבר נוצל, או שבוטל. בקשו קישור חדש.')}</span>
+            <button className="link-btn" onClick={onInviteHandled}>
+              {tr('הבנתי')}
+            </button>
+          </div>
+        )}
+        {readOnly && activeHousehold && <ReadOnlyNotice name={activeHousehold.name} blockedAt={blockedAt} />}
+        {activeHousehold?.role === 'owner' && pendingLocalImport() && households.length > 0 && (
           <div className="notice warn" style={{ marginBottom: 16 }}>
             {tr('נמצאו נתונים ששמרתם בדפדפן לפני שהאפליקציה עברה לשרת.')}{' '}
             <button className="link-btn" onClick={() => void migrateLocalData()}>
@@ -769,20 +889,28 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
           <div className="empty">
             <h2>{tr('אין לכם משק בית')}</h2>
             <p>{tr('צרו משק בית חדש, או בקשו קישור הזמנה ממי שכבר מנהל אחד.')}</p>
-            <button
-              className="btn"
-              onClick={() => void createHousehold(tr('משק הבית שלי'), '🏡')}
-            >
-              {tr('יצירת משק בית')}
-            </button>
+            <div className="empty-actions">
+              <button className="btn" onClick={() => setDialog('new')}>
+                {tr('יצירת משק בית')}
+              </button>
+              <button className="btn ghost" onClick={() => setDialog('join')}>
+                {tr('הצטרפות בקוד הזמנה')}
+              </button>
+            </div>
           </div>
         ) : !hasData && tab !== 'import' && tab !== 'agents' ? (
           <div className="empty">
             <h2>{tr('עוד אין נתונים')}</h2>
-            <p>{tr('ייבאו את קובץ האקסל של פירוט כרטיסי האשראי כדי להתחיל.')}</p>
-            <button className="btn" onClick={() => setTab('import')}>
-              {tr('מעבר לייבוא')}
-            </button>
+            {readOnly ? (
+              <p>{tr('אחרי ייבוא קובץ בהרשאת עריכה, הנתונים יופיעו כאן.')}</p>
+            ) : (
+              <>
+                <p>{tr('ייבאו את קובץ האקסל של פירוט כרטיסי האשראי כדי להתחיל.')}</p>
+                <button className="btn" onClick={() => setTab('import')}>
+                  {tr('מעבר לייבוא')}
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <>
@@ -866,10 +994,15 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
               />
             )}
             {tab === 'categories' && (
+              /*
+               * השימוש נספר על העסקאות אחרי כללי בית העסק, כי שם נשמר כל שיוך ידני.
+               * על העסקאות הגולמיות, קטגוריה שכל העסקאות שלה שויכו ידנית נראתה
+               * לא בשימוש, ונמחקה בלי לשאול לאן להעביר אותן.
+               */
               <CategoriesPanel
                 categories={state.categories}
-                transactions={state.transactions}
-                onChange={(categories) => setState((p) => ({ ...p, categories }))}
+                transactions={transactions}
+                onChange={setCategories}
                 onReassign={reassignCategory}
               />
             )}
@@ -899,14 +1032,82 @@ function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) 
   )
 }
 
-/** מחוון סנכרון קטן — האפליקציה שומרת לבד, וכדאי שיהיה ברור מתי */
+/**
+ * הרשאת צפייה. ההסבר קבוע בראש המסך, ומהבהב כשמנסים לשנות משהו —
+ * אחרת לחיצה על שדה שלא מגיב נראית כמו תקלה.
+ */
+function ReadOnlyNotice({ name, blockedAt }: { name: string; blockedAt: number }) {
+  const [pulse, setPulse] = useState(false)
+  useEffect(() => {
+    if (!blockedAt) return
+    setPulse(true)
+    const t = setTimeout(() => setPulse(false), 1600)
+    return () => clearTimeout(t)
+  }, [blockedAt])
+  return (
+    <div className={`notice readonly-notice ${pulse ? 'pulse' : ''}`} role="status">
+      <b>{tr('צפייה בלבד')}</b>{' · '}
+      {trf('במשק הבית "{name}" אפשר לראות הכול, אבל לא לשנות. שינוי ההרשאה שמור לבעלים של משק הבית.', { name })}
+    </div>
+  )
+}
+
+/**
+ * שמירה שנדחתה כי מכשיר אחר שמר לפניה. המסך עובר למה שבשרת, ומה שנערך כאן
+ * אבד — בלי הודעה הוא פשוט נעלם מול העיניים.
+ *
+ * ‏elsewhere: השם של משק הבית, כשזה קרה באחד שכבר יצאנו ממנו. על המסך יש נתונים
+ * של בית אחר, וההודעה צריכה לומר לאן לחזור.
+ *
+ * ‏screen: מה רואים עכשיו. הנתונים העדכניים נטענים רק אחרי הדחייה, והטעינה יכולה
+ * להתעכב או להיכשל. עד שהם כאן, מה שעל המסך הוא עוד העריכה שנדחתה.
+ */
+function ConflictNotice({
+  elsewhere,
+  screen,
+  onDismiss,
+}: {
+  elsewhere: string | null
+  screen: 'loading' | 'latest' | 'outdated'
+  onDismiss: () => void
+}) {
+  return (
+    <div className="notice warn notice-row conflict-notice" role="alert">
+      {elsewhere === null ? (
+        <span className="grow">
+          <b>{tr('מה ששיניתם כאן לאחרונה לא נשמר')}</b>{' · '}
+          {tr('בינתיים נשמר שינוי ממכשיר אחר.')}{' '}
+          {screen === 'latest' && tr('המסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.')}
+          {screen === 'outdated' &&
+            tr('הנתונים העדכניים עוד לא נטענו. אם עדיין צריך, עשו את השינוי שוב אחרי שהמסך יתעדכן.')}
+        </span>
+      ) : (
+        <span className="grow">
+          <b>{trf('מה ששיניתם לאחרונה ב"{name}" לא נשמר', { name: elsewhere })}</b>{' · '}
+          {tr('בינתיים נשמר שם שינוי ממכשיר אחר. אם עדיין צריך, חזרו לשם ועשו את השינוי שוב.')}
+        </span>
+      )}
+      <button className="link-btn" onClick={onDismiss}>
+        {tr('הבנתי')}
+      </button>
+    </div>
+  )
+}
+
+/**
+ * מחוון סנכרון קטן — האפליקציה שומרת לבד, וכדאי שיהיה ברור מתי, ובעיקר מתי לא.
+ *
+ * ‏saveFailure: שמירה שנכשלת. elsewhere הוא השם של משק הבית שלה, כשהוא לא זה שעל המסך.
+ */
 function SyncBadge({
   status,
-  error,
+  loadError,
+  saveFailure,
   liveAt,
 }: {
-  status: string
-  error: string | null
+  status: SyncStatus
+  loadError: string | null
+  saveFailure: { message: string; elsewhere: string | null } | null
   liveAt: number
 }) {
   // חיווי קצר אחרי עדכון שהגיע ממכשיר אחר, כדי שהשינוי לא "יקפוץ" בלי הסבר
@@ -918,21 +1119,35 @@ function SyncBadge({
     return () => clearTimeout(t)
   }, [liveAt])
 
-  const label: Record<string, string> = {
+  const label: Record<SyncStatus, string> = {
     loading: tr('טוען…'),
     ready: tr('נשמר'),
     saving: tr('שומר…'),
     offline: tr('אין חיבור'),
-    error: tr('שמירה נכשלה'),
+    error: tr('עוד לא נשמר'),
   }
+  // מה שלא נשמר קודם לחיווי על עדכון ממכשיר אחר: הוא היה מסתיר אותו בדיוק
+  // ברגע שחשוב לראות אותו
+  const live = flash && status === 'ready'
   // בכותרת של שורה אחת אין מקום לתווית מלאה: מצב תקין הוא נקודה בלבד,
   // ורק תקלה או שמירה פעילה מקבלות מילים
-  const quiet = status === 'ready' && !flash
-  const text = flash ? tr('עודכן ממכשיר אחר') : (label[status] ?? status)
+  const quiet = status === 'ready' && !live
+  const text = live ? tr('עודכן ממכשיר אחר') : label[status]
+
+  let title = text
+  if (status === 'offline' && loadError) title = loadError
+  if (status === 'error' && saveFailure) {
+    const { message, elsewhere } = saveFailure
+    const advice =
+      elsewhere === null
+        ? tr('מה ששיניתם נמצא רק במסך הזה, ויישלח שוב לבד. אל תסגרו את הדף עד שיישמר.')
+        : trf('מה ששיניתם ב"{name}" עוד לא נשמר, ויישלח שוב לבד. אל תסגרו את הדף עד שיישמר.', { name: elsewhere })
+    title = `${advice} (${message})`
+  }
   return (
     <span
-      className={`sync-badge ${flash ? 'live' : status} ${quiet ? 'quiet' : ''}`}
-      title={error ?? text}
+      className={`sync-badge ${live ? 'live' : status} ${quiet ? 'quiet' : ''}`}
+      title={title}
       aria-live="polite"
       aria-label={trf('מצב סנכרון: {text}', { text })}
     >
