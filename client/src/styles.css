@@ -1737,13 +1737,23 @@ select.filter, .filter-toggle {
   .readonly-notice.pulse { animation: none; border-color: var(--accent); }
 }
 /* בזמן ההבהוב ההודעה נצמדת מתחת לסרגל העליון: במסך גלול היא מחוץ לתצוגה,
-   והלחיצה הייתה נראית כאילו לא קרה כלום. רקע אטום — היא עוברת מעל התוכן */
-.main > .readonly-notice.pulse {
-  position: sticky; top: 76px; z-index: 25;
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-solid));
+   והלחיצה הייתה נראית כאילו לא קרה כלום. רקע אטום — היא עוברת מעל התוכן.
+   הודעת ההתנגשות נצמדת עד שסוגרים אותה: העריכה שאבדה נעשתה איפשהו באמצע
+   המסך, ולא בראשו */
+.main > .readonly-notice.pulse, .main > .conflict-notice { position: sticky; top: 76px; z-index: 25; }
+.main > .readonly-notice.pulse { background: color-mix(in srgb, var(--accent) 12%, var(--surface-solid)); }
+.main > .conflict-notice { background: color-mix(in srgb, var(--warn) 13%, var(--surface-solid)); }
+@media (max-width: 999px) { .main > .readonly-notice.pulse, .main > .conflict-notice { top: 68px; } }
+@media (max-width: 620px) { .main > .readonly-notice.pulse, .main > .conflict-notice { top: 162px; } }
+.conflict-notice b { color: var(--warn); }
+.conflict-notice { animation: conflictPulse 0.7s ease-out 2; }
+@keyframes conflictPulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  45% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--warn) 32%, transparent); }
 }
-@media (max-width: 999px) { .main > .readonly-notice.pulse { top: 68px; } }
-@media (max-width: 620px) { .main > .readonly-notice.pulse { top: 162px; } }
+@media (prefers-reduced-motion: reduce) {
+  .conflict-notice { animation: none; }
+}
 .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
 
 /* חץ "חזרה" מצביע ימינה בעברית ושמאלה באנגלית */

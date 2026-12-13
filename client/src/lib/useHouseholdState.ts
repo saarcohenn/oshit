@@ -1,4 +1,3 @@
-import { tr } from './i18n'
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react'
 import type { AgentEvent, AppState } from '../types'
 import { api, ConflictError, ForbiddenError, type Household, type HouseholdKind } from './api'
@@ -26,6 +25,12 @@ export function useHouseholdState() {
   const [liveAt, setLiveAt] = useState(0)
   /** מתי נחסם ניסיון עריכה בהרשאת צפייה — להבהוב קצר של ההסבר */
   const [blockedAt, setBlockedAt] = useState(0)
+  /**
+   * שמירה שנדחתה כי מכשיר אחר שמר באותו רגע. הטעינה שאחריה מחליפה את מה
+   * שנערך כאן במה שבשרת, ולכן ההודעה נשארת עד שסוגרים אותה: בלעדיה העריכה
+   * פשוט נעלמת, ואין דרך לדעת שצריך לעשות אותה שוב.
+   */
+  const [conflict, setConflict] = useState<{ householdId: string; at: number } | null>(null)
 
   /*
    * הרשאת צפייה: שינוי מקומי לא נכנס בכלל. בלי זה הלוח היה משתנה מול
@@ -76,6 +81,8 @@ export function useHouseholdState() {
       saveTimer.current = null
       saveQueued.current = null
       remoteVersion.current = 0
+      // הודעה על התנגשות שייכת למשק הבית שבו היא קרתה, ולא עוברת איתנו לאחר
+      setConflict((c) => (c && c.householdId !== id ? null : c))
     }
     try {
       const { version: loadedVersion, ...next } = await api.getState(id)
@@ -176,7 +183,7 @@ export function useHouseholdState() {
              * הקודם במקומו.
              */
             if (loadedFor.current !== id) return
-            setError(tr('הנתונים עודכנו ממכשיר אחר — נטען מחדש'))
+            setConflict({ householdId: id, at: Date.now() })
             void loadHousehold(id)
             return
           }
@@ -392,6 +399,8 @@ export function useHouseholdState() {
     for (const key of LEGACY_STATE_KEYS) localStorage.removeItem(key)
   }, [])
 
+  const dismissConflict = useCallback(() => setConflict(null), [])
+
   return {
     households,
     activeId,
@@ -402,6 +411,9 @@ export function useHouseholdState() {
     status,
     error,
     liveAt,
+    /** מתי נדחתה שמירה בהתנגשות במשק הבית שעל המסך; 0 כשאין מה להציג */
+    conflictAt: conflict && conflict.householdId === activeId ? conflict.at : 0,
+    dismissConflict,
     switchHousehold,
     createHousehold,
     updateHousehold,

@@ -48,7 +48,9 @@ export const EN: Record<string, string> = {
   'שמירה נכשלה': 'Save failed',
   'שמירת הנתונים נכשלה': 'Saving the data failed',
   'עודכן ממכשיר אחר': 'Updated from another device',
-  'הנתונים עודכנו ממכשיר אחר — נטען מחדש': 'Data changed on another device — reloading',
+  'השינוי האחרון שלכם לא נשמר': 'Your last change wasn’t saved',
+  'באותו רגע נשמר שינוי ממכשיר אחר, והמסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.':
+    'Another device saved a change at the same moment, and the screen now shows the latest data. If you still need it, make your change again.',
   'הנתונים שונו ממכשיר אחר': 'Data changed on another device',
   'נדרשת התחברות': 'Sign-in required',
   'רישום ה-service worker נכשל': 'Service worker registration failed',

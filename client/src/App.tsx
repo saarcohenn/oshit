@@ -209,6 +209,8 @@ function AppShell({
     status,
     error,
     liveAt,
+    conflictAt,
+    dismissConflict,
     switchHousehold,
     createHousehold,
     updateHousehold,
@@ -845,6 +847,8 @@ function AppShell({
       </header>
 
       <main className="main">
+        {/* מפתח לכל התנגשות: הודעה שמופיעה מחדש מהבהבת ומוקראת שוב */}
+        {conflictAt > 0 && <ConflictNotice key={conflictAt} onDismiss={dismissConflict} />}
         {inviteRejected && (
           <div className="notice warn notice-row" role="status">
             <span className="grow">{tr('קישור ההזמנה כבר לא תקף: פג תוקפו, כבר נוצל, או שבוטל. בקשו קישור חדש.')}</span>
@@ -1026,6 +1030,24 @@ function ReadOnlyNotice({ name, blockedAt }: { name: string; blockedAt: number }
     <div className={`notice readonly-notice ${pulse ? 'pulse' : ''}`} role="status">
       <b>{tr('צפייה בלבד')}</b>{' · '}
       {trf('במשק הבית "{name}" אפשר לראות הכול, אבל לא לשנות. שינוי ההרשאה שמור לבעלים של משק הבית.', { name })}
+    </div>
+  )
+}
+
+/**
+ * שמירה שנדחתה כי מכשיר אחר שמר באותו רגע. המסך כבר מציג את מה שבשרת,
+ * והעריכה שנעשתה כאן אבדה — בלי הודעה היא פשוט נעלמת מול העיניים.
+ */
+function ConflictNotice({ onDismiss }: { onDismiss: () => void }) {
+  return (
+    <div className="notice warn notice-row conflict-notice" role="alert">
+      <span className="grow">
+        <b>{tr('השינוי האחרון שלכם לא נשמר')}</b>{' · '}
+        {tr('באותו רגע נשמר שינוי ממכשיר אחר, והמסך מציג עכשיו את הנתונים העדכניים. אם עדיין צריך, עשו את השינוי שוב.')}
+      </span>
+      <button className="link-btn" onClick={onDismiss}>
+        {tr('הבנתי')}
+      </button>
     </div>
   )
 }
