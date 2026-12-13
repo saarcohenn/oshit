@@ -311,6 +311,38 @@ describe('שמירת המצב', () => {
     expect(second.oneOff).toBeUndefined()
     expect(second.person).toBeUndefined()
   })
+
+  it('הכנסה נשמרת עם המקור, בעליה וגבולות החודשים שלה', async () => {
+    const owner = await person('בעלים')
+    const hh = (await call(owner, 'POST', '/api/households', { name: 'בית' })).body.id
+    writeState(hh, {
+      incomes: [
+        { id: 'rent', name: 'שכר דירה', owner: 'דנה', kind: 'recurring', amount: 4200, fromMonth: '2026-03', toMonth: '2026-12' },
+        { id: 'blank', name: '', kind: 'oneoff', month: '2026-05', amount: 500 },
+      ],
+    })
+    const incomes = readState(hh).incomes as Array<Record<string, unknown>>
+    expect(incomes.find((i) => i.id === 'rent')).toEqual({
+      id: 'rent',
+      name: 'שכר דירה',
+      owner: 'דנה',
+      kind: 'recurring',
+      amount: 4200,
+      fromMonth: '2026-03',
+      toMonth: '2026-12',
+    })
+    // מקור ריק הוא ערך לגיטימי של שורה שעוד לא מולאה, ולא סיבה להפיל את השמירה
+    expect(incomes.find((i) => i.id === 'blank')).toEqual({ id: 'blank', name: '', kind: 'oneoff', month: '2026-05', amount: 500 })
+  })
+
+  it('ההכנסות חוזרות בסדר שבו נשמרו', async () => {
+    const owner = await person('בעלים')
+    const hh = (await call(owner, 'POST', '/api/households', { name: 'בית' })).body.id
+    // הכנסה חדשה נוספת בראש הרשימה; בלי סדר מפורש היא קפצה למקום לפי המזהה האקראי שלה
+    const ids = ['zz-new', 'mm', 'aa-old']
+    writeState(hh, { incomes: ids.map((id) => ({ id, name: id, kind: 'recurring', amount: 1 })) })
+    expect((readState(hh).incomes as Array<{ id: string }>).map((i) => i.id)).toEqual(ids)
+  })
 })
 
 describe('הגירת התפקידים', () => {
