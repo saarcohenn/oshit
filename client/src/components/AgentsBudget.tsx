@@ -15,10 +15,10 @@ interface Props {
 /** מעל זה הפס מתריע; ב-100% הסוכנים כבר לא קוראים למודל */
 const WARN_RATIO = 0.8
 
-const usd = (n: number) => `$${n.toFixed(2)}`
+export const usd = (n: number) => `$${n.toFixed(2)}`
 
 /** claude-opus-5-5 → Opus 5.5 */
-function modelName(model: string): string {
+export function modelName(model: string): string {
   const m = model.match(/^claude-([a-z]+)-(\d+)-(\d+)/)
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : model
 }
@@ -66,7 +66,7 @@ export default function AgentsBudget({ householdId, isOwner, budget, agentName, 
 
   return (
     <div className="card">
-      <div className="card-title">{tr('תקציב הסוכנים')}</div>
+      <div className="card-title">{tr('התקציב של הסוכנים ושל השיחה עם Osh')}</div>
       <div className="card-sub">
         {trf('{month} · נספר כאן מכל ריצה, לפי המודל שענה, כולל חיפושים. תקרת ההוצאה ב-Console של Anthropic נשארת הבלם האחרון.', {
           month,
@@ -97,7 +97,10 @@ export default function AgentsBudget({ householdId, isOwner, budget, agentName, 
               <li key={row.agent}>
                 <span className="agent-swatch" style={{ background: agentColor(row.agent) }} />
                 <span>{agentName(row.agent)}</span>
-                <span className="dim">{trf('{n} ריצות', { n: row.runs })}</span>
+                <span className="dim">
+                  {/* השיחה עם Osh נספרת בהודעות ולא בריצות */}
+                  {row.agent === 'osh:chat' ? trf('{n} הודעות', { n: row.runs }) : trf('{n} ריצות', { n: row.runs })}
+                </span>
                 <strong>{usd(row.usd)}</strong>
               </li>
             ))}
@@ -106,7 +109,7 @@ export default function AgentsBudget({ householdId, isOwner, budget, agentName, 
             {budget.byModel.map((row) => (
               <li key={row.model}>
                 <span>{modelName(row.model)}</span>
-                <span className="dim">{trf('{n} ריצות', { n: row.runs })}</span>
+                <span className="dim">{trf('{n} קריאות', { n: row.runs })}</span>
                 <strong>{usd(row.usd)}</strong>
               </li>
             ))}

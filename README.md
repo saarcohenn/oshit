@@ -20,8 +20,8 @@ are specific to how money moves in Israel, and they are the reason the numbers c
 
 - **Israeli utilities bill every two months.** Electricity, water and city tax (arnona)
   arrive on a bi-monthly cycle, which wrecks month-to-month comparison — the month with the
-  bill looks like an overspend, the next like a windfall. Mark a merchant's frequency once
-  and Osh.it shows the true monthly cost and predicts the next charge.
+  bill looks like an overspend, the next like a windfall. Osh.it reads the rhythm from the
+  charges themselves, shows the true monthly cost and predicts the next charge.
 - **Bank merchant names are truncated to 14 characters.** `מרכבה a45 (חצי` tells you nothing.
   Give it a name you recognise once, and it replaces the truncated one everywhere — every
   month, and every file you import later.
@@ -39,11 +39,12 @@ main thing a different country would need.
 
 ## Supported files
 
-Two formats, detected automatically from the file contents rather than the filename:
+Three formats, detected automatically from the file contents rather than the filename:
 
 | Source | File | Notes |
 |---|---|---|
 | **Your bank** | "פירוט עסקאות — כרטיסי אשראי" | Several tables in one sheet, one month at a time |
+| **Your bank** | "עובר ושב" | The current account: salaries, standing orders and fees. Income updates itself from it on every import |
 | **CAL (כאל)** | "פירוט עסקאות וזיכויים" | **Long history in one download** — often a year or more |
 
 The CAL export is the fastest way to get started: a single file can carry 1,000+ transactions
@@ -80,13 +81,14 @@ including future imports**, so you fix each merchant exactly once.
 
 | Tab | What it answers |
 |---|---|
-| **Overview** | Monthly total, breakdown by category and merchant, trend across months, and the essential/semi/discretionary split. Enter income and you also get what's left at month end and your savings rate |
-| **Income & goals** | Recurring and one-off income, big expenses coming up with the required monthly set-aside, and planned changes to recurring costs |
+| **Overview** | Monthly total, what's left at month end and your savings rate, breakdown by category and merchant, trend across months, and the essential/semi/discretionary split |
+| **Income & goals** | Income read from the bank file, month by month, with your corrections kept; big expenses coming up with the required monthly set-aside; planned changes to recurring costs |
 | **Budgets** | A monthly ceiling per category with a usage bar and overspend warnings |
-| **Recurring** | Subscriptions and standing orders detected automatically, the annual cost of each, and open instalments that keep charging you |
-| **Where to save** | Concrete suggestions with the monthly and yearly saving attached |
-| **Transactions** | Everything, with search and filters, reclassification, manual payments, and per-merchant billing frequency |
-| **Merchants** | Every merchant in one place — give each a name you recognise, fix its category and necessity |
+| **Where to save** | Suggestions with the purchases behind each one, as cards, a table or a chart, and fresh ideas from Osh on request. A second view lists the recurring charges: how often, since when, what each costs a year, and open instalments |
+| **Transactions** | Cards and payments in one view, the bank account in the other: search and filters, reclassification, one-time marks and manual payments |
+| **Chat with Osh** | Say what is going on ("we bought a sofa"), or ask about your money. Osh suggests what to record, and only you approve it. Optional, see [Claude agents](docs/agents-setup.md) |
+| **Agents** | Claude agents that analyse and report, and never act. Optional, see [Claude agents](docs/agents-setup.md) |
+| **Merchants** | Every merchant in one place: name, category, necessity and how often it charges. Sort, group and filter, including the ones that may be recurring, and join the names of one business |
 | **Categories** | Fully editable per household: name, emoji, colour, necessity, order, keywords |
 | **Import** | Drag files, export a backup, delete data |
 
@@ -160,9 +162,13 @@ frequencies, income, goals and notes.
 ## Where your data lives
 
 This is the reason the project does not offer a hosted service: **whoever runs the container
-holds the data.** There is no telemetry, no analytics, and no outbound call to any third-party
-service. One SQLite file sits in your volume, and you can copy, back up or delete it without
-going through the app at all.
+holds the data.** There is no telemetry, no analytics, and the app itself makes no outbound
+call to any third-party service. One SQLite file sits in your volume, and you can copy, back up
+or delete it without going through the app at all.
+
+The one exception is optional and off until you set it up: the Claude agents and the chat with
+Osh run in a second container that sends **summaries** to Anthropic, never the transaction list.
+[What exactly is sent](docs/agents-setup.md) is listed in the guide and in the app.
 
 - `GET /api/households/:id/export` downloads everything for a household as JSON.
 - `DELETE /api/households/:id` permanently deletes it and everything attached.
@@ -197,7 +203,8 @@ The browser opens at `http://localhost:5180`, and `/api` calls are proxied to th
 ```
 oshit/
   client/   React + TypeScript, PWA. All calculations happen here
-  server/   Express + SQLite (better-sqlite3). Storage only, no business logic
+  server/   Express + SQLite (better-sqlite3). Storage, accounts, and the summaries for Claude
+  agents/   Optional. The Claude agents and the chat with Osh, in a container of their own
   Dockerfile          builds both into a single image
   docker-compose.yml  maps /app/data to a volume
 ```
@@ -207,10 +214,15 @@ The server serves both the API and the built client, so there is one container a
 ```
 client/src/
   lib/
-    parseExcel.ts    reads the bank and CAL files
+    parseExcel.ts    reads the bank and CAL card files; parseAccount.ts reads the current account
     categories.ts    categories, necessity levels, merchant-name matching rules
-    analytics.ts     totals, recurring charges, open instalments, savings ideas
-    plan.ts          income, goal progress, planned changes
+    analytics.ts     monthly totals and open instalments
+    payee.ts         which bank names are the same business
+    recurring.ts     which charges repeat, how often, and since when
+    savings.ts       what is routine, and where it can be cut
+    income.ts        income read from the current account
+    contextNotes.ts  what you told the app: one-time events and things to remember
+    plan.ts          goal progress, planned changes
     frequency.ts     billing frequency and normalisation to monthly cost
     format.ts        shekels, dates and month names
     i18n.ts          language switching; translations.ts holds the English dictionary
@@ -230,6 +242,20 @@ simply renders in Hebrew instead of showing a broken key.
 - **Partial months are marked ⚠** and excluded from averages and comparisons. A single-month
   file also contains a few foreign purchases from earlier months charged immediately; such a
   month does not represent full monthly spending.
+- **Recurring means a rhythm, not a repeat.** A charge counts as recurring when the gaps between
+  its charges are regular and the amount holds. A restaurant you went back to does not, whatever
+  months it fell in. When there is not enough to tell, the app asks instead of guessing.
+- **One business can arrive under several names**: spelled two ways, cut to 14 characters, or
+  renamed by you. They are counted together, and the merchant's window shows the names and lets
+  you take one apart. `server/src/payee.ts` is a deliberate copy of the client's rules, and a test
+  fails when the two drift.
+- **One-time events stay in their month** but out of averages, budget suggestions and savings
+  ideas, so a sofa does not turn into a shopping habit.
+- **A savings idea never rests on a guess.** Money with no category gets no ideas; the page lists
+  the biggest stores that still need one. Going over budget counts only when it happens in most
+  months, and a limit far below what you spend is treated as an old limit, not as money to save.
+- **Income is counted once.** It comes from the current-account file. An amount you typed is
+  matched to the credit it describes, and when only the amount fits, the app asks.
 - **Duplicate detection** keys on card, merchant, date, currency and instalment number —
   deliberately not on the charge date, which changes between files.
 - **CAL instalment rows carry no charge date**, and a ten-payment purchase appears as ten

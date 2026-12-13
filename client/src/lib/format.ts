@@ -1,4 +1,4 @@
-import { getLang, tr } from './i18n'
+import { getLang, isolate, tr } from './i18n'
 
 const HEBREW_MONTHS = [
   'ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני',
@@ -59,6 +59,11 @@ export function shortDate(isoDate: string): string {
 export function pct(part: number, whole: number): number {
   if (!whole) return 0
   return Math.round((part / whole) * 100)
+}
+
+/** "עד פברואר · ספה · 8,000 ₪". כל חלק מבודד, כדי ששם בשפה אחרת לא יהפוך את הסדר */
+export function dotted(...parts: Array<string | false | null | undefined>): string {
+  return parts.filter((p): p is string => !!p).map(isolate).join(' · ')
 }
 
 /** 1 => 'עסקה אחת' / 'one transaction', 5 => '5 עסקאות' / '5 transactions' */

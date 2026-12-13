@@ -48,9 +48,12 @@ export interface Transaction {
   card: string
   /** השם להצגה — הכינוי שהמשתמש נתן, או השם מהבנק אם לא ניתן כינוי */
   merchant: string
-  /** השם המקוצר כפי שהבנק שלח אותו. קיים רק כשמוצג כינוי במקומו */
+  /** השם כפי שהבנק שלח אותו. קיים רק כשמוצג שם אחר במקומו */
   bankName?: string
-  /** שם בית עסק מנורמל — משמש לקיבוץ, לכללי קטגוריה ולזיהוי מנויים */
+  /**
+   * שם בית עסק מנורמל — משמש לקיבוץ, לכללי קטגוריה ולזיהוי מנויים. במסכים זה המפתח של
+   * בית העסק כולו, גם כשהוא מגיע מהבנק בכמה שמות (lib/payee.ts)
+   */
   merchantKey: string
   /** תאריך העסקה (ISO) */
   date: string
@@ -195,8 +198,13 @@ export interface MerchantRule {
   necessity?: Necessity
   /** שם תצוגה נוח שהמשתמש בחר במקום השם המקוצר של הבנק */
   alias?: string
-  /** כל כמה זמן בית העסק הזה מחייב. ברירת המחדל היא חודשי */
+  /** כל כמה זמן בית העסק הזה מחייב. ריק = האפליקציה מזהה לבד (lib/recurring.ts) */
   frequency?: Frequency
+  /**
+   * לאיזה בית עסק השם הזה שייך, כשקבעתם את זה ביד. שמות עם אותו ערך נספרים כאחד, ושם
+   * עם ערך משלו עומד לבדו. ריק = לפי הדמיון בשם (lib/payee.ts)
+   */
+  store?: string
 }
 
 /**
@@ -228,6 +236,11 @@ export interface Income {
   fromMonth?: string
   toMonth?: string
   owner?: string
+  /**
+   * מאיפה הסכום: מפתח של מקור הכנסה בקובץ העו"ש (lib/income.ts), או 'none'
+   * להכנסה שלא מגיעה לחשבון הזה. ריק = האפליקציה מתאימה לבד.
+   */
+  bankKey?: string
 }
 
 /** הוצאה גדולה וידועה מראש שצריך לחסוך לקראתה */
@@ -263,6 +276,40 @@ export interface PlannedChange {
   note?: string
 }
 
+/**
+ * מה האפליקציה עושה עם ההקשר:
+ *
+ * info       — מסביר בלבד, לאנשים ולסוכנים.
+ * one_time   — הקניות שהוא מתאר הן אירוע, לא הרגל: הן לא נספרות בממוצעים ובהצעות החיסכון.
+ * dismiss    — הצעת חיסכון שהחלטתם שאינה רלוונטית (ref הוא המפתח שלה).
+ * not_income — זיכוי בקובץ העו"ש שאינו הכנסה, למשל החזר מחבר (ref הוא המפתח של המקור).
+ */
+export type ContextEffect = 'info' | 'one_time' | 'dismiss' | 'not_income'
+
+/**
+ * הקשר: מה שהמספרים לבדם לא מספרים — "קנינו ספה וסידרנו את הסלון".
+ *
+ * נכתב ביד, או מאושר מתוך השיחה עם Osh. האפליקציה נעזרת בו כדי לא לקרוא אירוע
+ * כהרגל, והסוכנים מקבלים אותו יחד עם הסיכומים. כל רשומה היא אמירה של המשתמש,
+ * ולכן היא מוצגת ברשימה אחת ומחיקה שלה מבטלת את ההשפעה.
+ */
+export interface ContextNote {
+  id: string
+  text: string
+  effect: ContextEffect
+  /** החודשים שההקשר חל עליהם, כולל שני הקצוות. ריק = בלי גבול */
+  fromMonth?: string
+  toMonth?: string
+  /** הסכום שהמשתמש צופה או זוכר. להצגה בלבד — מה שיצא בפועל נספר מהעסקאות */
+  amount?: number
+  category?: CategoryId
+  merchantKey?: string
+  ref?: string
+  source: 'manual' | 'chat'
+  /** ISO */
+  createdAt: string
+}
+
 export interface HouseholdSettings {
   /** היום בחודש שבו נפתח מחזור חיוב חדש. 1 = חודש קלנדרי */
   cycleStartDay: number
@@ -283,6 +330,8 @@ export interface AppState {
   plannedChanges: PlannedChange[]
   /** תנועות עובר ושב — ישות נפרדת מעסקאות הכרטיס */
   accountMovements: AccountMovement[]
+  /** מה שהמשתמש סיפר על הכסף שלו, ומה שהוא החליט */
+  contextNotes: ContextNote[]
 }
 
 /* ---------------- סוכנים ---------------- */
@@ -440,4 +489,76 @@ export interface AgentsSnapshot {
   portfolio: AgentPortfolio | null
   symbolCheck: AgentSymbolCheck | null
   telegram: AgentsTelegram
+}
+
+/* ---------------- השיחה עם Osh ---------------- */
+
+/** מה נעשה עם הצעה. רק לחיצה של אדם מעבירה אותה ל-applied */
+export type ProposalStatus = 'open' | 'applied' | 'dismissed'
+
+/**
+ * משהו ש-Osh הבין מהשיחה ומציע לרשום.
+ *
+ * קטגוריה ובית עסק מגיעים בשם ולא במזהה: למודל נשלחים שמות בלבד, וההתאמה לנתונים
+ * נעשית בדפדפן (lib/proposals.ts).
+ */
+export type OshProposal = { status: ProposalStatus } & (
+  | {
+      type: 'context_note'
+      text: string
+      effect: 'info' | 'one_time'
+      category: string | null
+      merchant: string | null
+      fromMonth: string | null
+      toMonth: string | null
+      amount: number | null
+    }
+  | { type: 'merchant_frequency'; merchant: string; frequency: Frequency }
+  | { type: 'goal'; name: string; amount: number; emoji: string; month: string | null }
+  | { type: 'planned_change'; name: string; currentMonthly: number; futureMonthly: number; fromMonth: string }
+  | { type: 'income'; name: string; amount: number; kind: Income['kind']; month: string | null }
+  | { type: 'budget'; category: string; amount: number }
+)
+
+/** הצעת חיסכון של Osh. האחוז שלו, הסכום מחושב כאן מהנתונים */
+export interface OshIdea {
+  title: string
+  detail: string
+  category: string | null
+  percent: number | null
+}
+
+export interface OshTurn {
+  id: string
+  /** chat — הודעה בשיחה. savings — בקשה להצעות חיסכון חדשות */
+  kind: 'chat' | 'savings'
+  lang: string
+  prompt: string
+  status: 'waiting' | 'working' | 'done' | 'error'
+  reply: string | null
+  data: {
+    proposals?: OshProposal[]
+    /** מה Osh לא יכול היה לבדוק, ולמה */
+    missing?: string | null
+    ideas?: OshIdea[]
+  } | null
+  error: string | null
+  createdAt: string
+  finishedAt: string | null
+  costUsd: number | null
+  model: string | null
+}
+
+export interface OshSnapshot {
+  /** האם השרת הוגדר עם שירות סוכנים */
+  configured: boolean
+  /** מתי השירות חיכה להודעה לאחרונה — סימן חיים */
+  seenAt: string | null
+  /** הבעלים אישר לשלוח גם את היעדים, ההכנסות והשינויים המתוכננים */
+  sharePlan: boolean
+  budget: { budgetUsd: number | null; spentUsd: number }
+  /** השיחה, מהישן לחדש */
+  turns: OshTurn[]
+  /** בקשת ההצעות האחרונה, והאחרונה שהצליחה */
+  savings: { latest: OshTurn | null; done: OshTurn | null }
 }

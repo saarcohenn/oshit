@@ -81,3 +81,51 @@ describe('תקציב של קטגוריה שנמחקה', () => {
     expect(storedBudgets()).toEqual(['c_גינה_ab12', 'groceries', 'travel'])
   })
 })
+
+describe('הקשר', () => {
+  const full = {
+    id: 'n_1',
+    text: 'ספה חדשה ושיפוץ בסלון',
+    effect: 'one_time',
+    fromMonth: '2026-12',
+    toMonth: '2027-01',
+    amount: 9000,
+    category: 'home',
+    source: 'chat',
+    createdAt: '2026-12-13T08:00:00.000Z',
+  }
+  const bare = { id: 'n_2', text: '', effect: 'dismiss', ref: 'cancel:gym', source: 'manual', createdAt: '2026-12-14T08:00:00.000Z' }
+
+  it('הערות נשמרות וחוזרות בדיוק כמו שנשלחו, בלי שדות ריקים', () => {
+    writeState(HH, { contextNotes: [full, bare] })
+    expect(readState(HH).contextNotes).toEqual([full, bare])
+  })
+
+  it('לקוח ישן שלא מכיר הערות לא מוחק אותן', () => {
+    writeState(HH, { contextNotes: [full] })
+    writeState(HH, { budgets: BUDGETS })
+    expect(readState(HH).contextNotes).toEqual([full])
+    writeState(HH, { contextNotes: [] })
+    expect(readState(HH).contextNotes).toEqual([])
+  })
+
+  it('ההחלטה לאיזה בית עסק שם שייך נשמרת', () => {
+    const rules = [
+      { merchantKey: 'עירית אלון', store: 'ארנונה אלון' },
+      { merchantKey: 'ארנונה אלון', alias: 'הארנונה שלנו', frequency: 'bimonthly', store: 'ארנונה אלון' },
+    ]
+    writeState(HH, { merchantRules: rules })
+    expect(readState(HH).merchantRules).toEqual(expect.arrayContaining(rules))
+  })
+
+  it('הקישור של הכנסה למקור בעו"ש נשמר', () => {
+    const linked = { id: 'i_1', name: 'משכורת', amount: 12000, kind: 'recurring', bankKey: 'משכורת' }
+    const typed = { id: 'i_2', name: 'קצבה', amount: 170, kind: 'recurring' }
+    writeState(HH, { incomes: [linked, typed] })
+    const incomes = readState(HH).incomes as Array<{ id: string; bankKey?: string }>
+    expect(incomes.map((i) => [i.id, i.bankKey])).toEqual([
+      ['i_1', 'משכורת'],
+      ['i_2', undefined],
+    ])
+  })
+})

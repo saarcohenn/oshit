@@ -131,6 +131,14 @@ export function tr(hebrew: string): string {
   return dict?.[hebrew] ?? hebrew
 }
 
+/**
+ * שם שמישהו כתב, בתוך משפט בשפה אחרת.
+ *
+ * מספר שבא מיד אחרי שם בעברית נדבק אליו, ובאנגלית "קפה: 2 purchases" מוצג הפוך.
+ * התווים האלה אינם נראים, והם אומרים לדפדפן לסדר את השם לבדו.
+ */
+export const isolate = (name: string) => `\u2068${name}\u2069`
+
 /** גרסת תבנית: trf('נמצאו {n} עסקאות', { n: 12 }) */
 export function trf(hebrew: string, vars: Record<string, string | number>): string {
   return tr(hebrew).replace(/\{(\w+)\}/g, (whole, key) =>

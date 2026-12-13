@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
-import type { Goal, Income, Transaction, TxAnnotation } from '../types'
-import { goalDueMonth, goalProgress, incomeForMonth } from '../lib/plan'
+import type { Goal, Transaction, TxAnnotation } from '../types'
+import type { IncomeBook } from '../lib/income'
+import { goalDueMonth, goalProgress } from '../lib/plan'
 import { NECESSITIES, NECESSITY_LABEL } from '../lib/categories'
 import { useCategories } from '../lib/categoryContext'
 import { availableMonths, monthlySeries, partialMonths, summarize, topMerchants } from '../lib/analytics'
@@ -14,6 +15,8 @@ import {
   type TrendWindow,
 } from './charts'
 import { tr, trf } from '../lib/i18n'
+import { ContextStrip, type NoteTools } from './ContextNotes'
+import { incomeOrigin } from './IncomeCard'
 
 const WINDOW_KEY = 'oshit.trendWindow'
 
@@ -29,14 +32,20 @@ function loadWindow(): TrendWindow {
 export default function Dashboard({
   transactions,
   month,
-  incomes,
+  income: book,
+  direct,
+  notes,
   goals,
   annotations,
   onGoToPlan,
 }: {
   transactions: Transaction[]
   month: string
-  incomes: Income[]
+  /** ההכנסות לפי קובץ העו"ש ומה שהוקלד */
+  income: IncomeBook
+  /** מה שיצא מהחשבון בכל חודש בלי לעבור בכרטיס */
+  direct: Map<string, number>
+  notes: NoteTools
   goals: Goal[]
   annotations: Record<string, TxAnnotation>
   onGoToPlan: () => void
@@ -72,8 +81,10 @@ export default function Dashboard({
   const monthIsPartial = partial.has(month)
   const cuttable = summary.byNecessity.optional + summary.byNecessity.semi * 0.3
 
-  const income = incomeForMonth(incomes, month)
-  const net = income - summary.total
+  const income = book.total(month)
+  const directTotal = direct.get(month) ?? 0
+  const spent = summary.total + directTotal
+  const net = income - spent
 
   const fallback = cats.list.find((c) => c.isFallback)
   const fallbackTotal = fallback
@@ -168,10 +179,14 @@ export default function Dashboard({
           <div>
             <div className="stat-label">{tr('הכנסות')}</div>
             <div className="stat-value" style={{ color: 'var(--ok)' }}>{ils(income)}</div>
+            <div className="stat-note">{incomeOrigin(book.lines(month))}</div>
           </div>
           <div>
             <div className="stat-label">{tr('הוצאות')}</div>
-            <div className="stat-value">{ils(summary.total)}</div>
+            <div className="stat-value">{ils(spent)}</div>
+            {directTotal > 0 && (
+              <div className="stat-note">{trf('כולל {sum} שיצאו ישירות מהחשבון', { sum: ils(directTotal) })}</div>
+            )}
           </div>
           <div>
             <div className="stat-label">{tr('נשאר בסוף החודש')}</div>
@@ -189,12 +204,12 @@ export default function Dashboard({
         </div>
       ) : (
         <div className="notice">
-          {tr(
-            'כדי לדעת כמה באמת נחסך בסוף החודש צריך להזין הכנסות — קובץ האשראי מכיל הוצאות בלבד.',
-          )}{' '}
+          {tr('כדי לדעת כמה נשאר בסוף החודש צריך גם הכנסות. ייבאו את קובץ העובר ושב, והן יתעדכנו לבד.')}{' '}
           <button className="link-btn" onClick={onGoToPlan}>{tr('מעבר להכנסות ויעדים ←')}</button>
         </div>
       )}
+
+      <ContextStrip month={month} tools={notes} />
 
       {series.length > 1 && (
         <div className="card rise">

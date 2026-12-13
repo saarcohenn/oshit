@@ -130,6 +130,8 @@ CREATE TABLE IF NOT EXISTS merchant_rules (
   necessity     TEXT,
   alias         TEXT,
   frequency     TEXT,
+  -- לאיזה בית עסק השם שייך, כשהמשתמש איחד או הפריד שמות ביד
+  store         TEXT,
   PRIMARY KEY (household_id, merchant_key)
 );
 
@@ -187,6 +189,26 @@ CREATE TABLE IF NOT EXISTS planned_changes (
   future_monthly   REAL NOT NULL DEFAULT 0,
   from_month       TEXT NOT NULL,
   note             TEXT,
+  PRIMARY KEY (household_id, id)
+);
+
+/*
+ * הקשר: מה שהמספרים לבדם לא מספרים ("קנינו ספה"), ומה שהמשתמש החליט.
+ * effect קובע מה האפליקציה עושה עם זה — ראו ContextEffect ב-client/src/types.ts.
+ */
+CREATE TABLE IF NOT EXISTS context_notes (
+  id            TEXT NOT NULL,
+  household_id  TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  text          TEXT NOT NULL DEFAULT '',
+  effect        TEXT NOT NULL DEFAULT 'info',
+  from_month    TEXT,
+  to_month      TEXT,
+  amount        REAL,
+  category      TEXT,
+  merchant_key  TEXT,
+  ref           TEXT,
+  source        TEXT NOT NULL DEFAULT 'manual',
+  created_at    TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (household_id, id)
 );
 
@@ -267,6 +289,39 @@ CREATE TABLE IF NOT EXISTS agent_events (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_events_run ON agent_events(household_id, run_id);
 
+/*
+ * השיחה עם Osh: שורה לכל תור — מה שנכתב, ומה שהוחזר.
+ *
+ * המפתח של Anthropic נמצא רק בקונטיינר של הסוכנים, ואין לו פורט פתוח. לכן ההודעה
+ * נשמרת כאן, השירות אוסף אותה ועונה (osh.ts), והדפדפן מתעדכן בזרם האירועים.
+ *
+ * kind = 'savings' הוא בקשה להצעות חיסכון חדשות, באותו תור ובאותו תקציב.
+ * מחיקת שיחה מרוקנת את הטקסט ומשאירה את העלות: הכסף כבר הוצא.
+ */
+CREATE TABLE IF NOT EXISTS osh_turns (
+  id            TEXT NOT NULL PRIMARY KEY,
+  household_id  TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL DEFAULT 'chat',
+  lang          TEXT NOT NULL DEFAULT 'he',
+  prompt        TEXT NOT NULL DEFAULT '',
+  -- waiting, working, done, error
+  status        TEXT NOT NULL DEFAULT 'waiting',
+  reply         TEXT,
+  -- JSON: הצעות לעדכון שמחכות לאישור, או רעיונות לחיסכון
+  data          TEXT,
+  error         TEXT,
+  created_by    TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at    TEXT NOT NULL,
+  claimed_at    TEXT,
+  finished_at   TEXT,
+  cleared_at    TEXT,
+  model         TEXT,
+  input_tokens  INTEGER,
+  output_tokens INTEGER,
+  cost_usd      REAL
+);
+CREATE INDEX IF NOT EXISTS idx_osh_turns ON osh_turns(household_id, kind, created_at);
+
 /* בקשות "הרץ עכשיו" מהממשק. שירות הסוכנים מושך אותן — אין לו פורט פתוח */
 CREATE TABLE IF NOT EXISTS agent_requests (
   id            TEXT NOT NULL PRIMARY KEY,
@@ -336,6 +391,10 @@ addColumnIfMissing('transactions', 'person', 'TEXT')
  */
 addColumnIfMissing('incomes', 'from_month', 'TEXT')
 addColumnIfMissing('incomes', 'to_month', 'TEXT')
+// לאיזה מקור בקובץ העו"ש ההכנסה שייכת, כשהמשתמש בחר אותו בעצמו
+addColumnIfMissing('incomes', 'bank_key', 'TEXT')
+// לאיזה בית עסק השם שייך, כשהמשתמש איחד או הפריד שמות ביד
+addColumnIfMissing('merchant_rules', 'store', 'TEXT')
 
 /*
  * סוכנים: טקסט באנגלית לצד העברית, ועלות מדויקת לכל ריצה.

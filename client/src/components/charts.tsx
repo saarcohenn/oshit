@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import type { Necessity } from '../types'
 import { NECESSITY_LABEL } from '../lib/categories'
-import { ils, monthLabelShort, pct } from '../lib/format'
+import { ils, monthLabel, monthLabelShort, pct } from '../lib/format'
 import { tr, trf } from '../lib/i18n'
+import type { MonthSplit } from '../lib/savings'
 
 export const NECESSITY_VAR: Record<Necessity, string> = {
   mandatory: 'var(--viz-mandatory)',
@@ -236,7 +238,7 @@ export function IncomeExpenseChart({
   const top = Math.max(...points.flatMap((p) => [p.income, p.expense]), 1)
   return (
     <div>
-      <div className="trend">
+      <div className={`trend ${points.length > 7 ? 'dense' : ''}`}>
         {points.map((p) => {
           const net = p.income - p.expense
           return (
@@ -423,6 +425,95 @@ export function NecessityTrendChart({
         <div className="legend-item spacer dim">
           {trf('{n} חודשים אחרונים · לפי תאריך החיוב', { n: slice.length })}
         </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * שגרה מול אירועים, חודש אחרי חודש.
+ *
+ * ההדגשה היא על השגרה, כי ממנה נגזר הממוצע שההצעות נשענות עליו. מה שקרה פעם אחת
+ * יושב מעליה באפור: חודש יקר מקבל הסבר, במקום להיראות כמו התייקרות.
+ */
+export function RoutineChart({ months, average }: { months: MonthSplit[]; average: number }) {
+  const [focused, setFocused] = useState<string | null>(null)
+  const usual = Math.max(average, ...months.map((m) => m.everyday), 1)
+  /*
+   * חתונה של 100,000 ₪ הייתה מועכת את כל שאר החודשים לפס דק. לכן הסולם נקבע לפי
+   * השגרה, ועמודה שחורגת ממנו נקטעת בקצה משונן והסכום שלה כתוב מעליה.
+   */
+  const top = Math.min(Math.max(usual, ...months.map((m) => m.everyday + m.oneTime)), usual * 1.5)
+  const share = (value: number) => `${(Math.max(0, Math.min(value, top)) / top) * 100}%`
+  const shown = months.find((m) => m.month === focused)
+  const facts = (m: MonthSplit) =>
+    [
+      trf('שוטף {sum}', { sum: ils(m.everyday) }),
+      m.oneTime > 0 ? trf('חד-פעמי {sum}', { sum: ils(m.oneTime) }) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+
+  return (
+    <div className={`routine ${months.length > 6 ? 'dense' : ''}`}>
+      <p className="routine-readout">
+        {shown ? (
+          <>
+            <b>{monthLabel(shown.month)}</b> {facts(shown)}
+          </>
+        ) : (
+          <>
+            <b>{ils(average)}</b> {tr('בחודש רגיל, בממוצע')}
+          </>
+        )}
+      </p>
+      <div className="routine-plot" onPointerLeave={() => setFocused(null)}>
+        {months.map((m) => {
+          const cut = m.everyday + m.oneTime > top
+          return (
+            <div
+              key={m.month}
+              className={`routine-col ${m.counted ? '' : 'faded'} ${focused === m.month ? 'on' : ''}`}
+              tabIndex={0}
+              role="img"
+              aria-label={`${monthLabel(m.month)}: ${facts(m)}`}
+              onPointerEnter={() => setFocused(m.month)}
+              onFocus={() => setFocused(m.month)}
+              onBlur={() => setFocused(null)}
+            >
+              {m.oneTime > 0 && (
+                <>
+                  {cut && <span className="routine-cut">{ils(m.oneTime)}</span>}
+                  <span
+                    className={`routine-bar once ${cut ? 'cut' : ''}`}
+                    style={{ height: `calc(${share(Math.min(m.oneTime, top - Math.max(0, m.everyday)))} - 2px)` }}
+                  />
+                </>
+              )}
+              <span className={`routine-bar ${m.oneTime > 0 ? 'under' : ''}`} style={{ height: share(m.everyday) }} />
+            </div>
+          )
+        })}
+        <span className="routine-average" style={{ bottom: share(average) }} aria-hidden />
+      </div>
+      <div className="routine-labels" aria-hidden>
+        {months.map((m) => (
+          <span key={m.month}>{monthLabelShort(m.month)}</span>
+        ))}
+      </div>
+      <div className="legend">
+        <span className="legend-item">
+          <span className="dot" style={{ background: 'var(--accent)' }} />
+          {tr('שוטף')}
+        </span>
+        <span className="legend-item">
+          <span className="dot" style={{ background: 'var(--viz-rest)' }} />
+          {tr('חד-פעמי, לא נספר')}
+        </span>
+        <span className="legend-item">
+          <span className="legend-dash" />
+          {tr('ממוצע')}
+        </span>
       </div>
     </div>
   )

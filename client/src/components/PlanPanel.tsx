@@ -1,37 +1,28 @@
 import { useMemo, useState } from 'react'
-import type {
-  AppState,
-  CategoryId,
-  Goal,
-  HouseholdSettings,
-  Income,
-  PlannedChange,
-  Transaction,
-} from '../types'
+import type { AppState, CategoryId, Goal, HouseholdSettings, Income, PlannedChange, Transaction } from '../types'
 import { useCategories } from '../lib/categoryContext'
 import { ils, monthLabel, shortDate } from '../lib/format'
+import { todayIso } from '../lib/coverage'
 import { cycleRangeLabel } from '../lib/cycle'
 import { IconArchive, IconChevron, IconClose, IconPlus } from './Icons'
 import { IncomeExpenseChart } from './charts'
+import type { NoteTools } from './ContextNotes'
+import IncomeCard, { incomeOrigin } from './IncomeCard'
 import { transactionMonth } from '../lib/analytics'
 import { tr, trf } from '../lib/i18n'
-import {
-  addMonths,
-  changeSaving,
-  goalDueMonth,
-  goalProgress,
-  activeInMonth,
-  incomeForMonth,
-  monthlyPicture,
-  newIncome,
-  recurringIncome,
-  transactionsForGoal,
-} from '../lib/plan'
+import type { IncomeBook } from '../lib/income'
+import { addMonths, changeSaving, goalDueMonth, goalProgress, monthlyPicture, transactionsForGoal } from '../lib/plan'
 
 interface Props {
   state: AppState
   transactions: Transaction[]
   month: string
+  /** ההכנסות לפי קובץ העו"ש ומה שהוקלד */
+  book: IncomeBook
+  /** מה שיצא מהחשבון בכל חודש בלי לעבור בכרטיס */
+  direct: Map<string, number>
+  notes: NoteTools
+  onImport: () => void
   onSetIncomes: (incomes: Income[]) => void
   onSetGoals: (goals: Goal[]) => void
   onSetChanges: (changes: PlannedChange[]) => void
@@ -46,6 +37,10 @@ export default function PlanPanel({
   state,
   transactions,
   month,
+  book,
+  direct,
+  notes,
+  onImport,
   onSetIncomes,
   onSetGoals,
   onSetChanges,
@@ -66,18 +61,6 @@ export default function PlanPanel({
       return next
     })
 
-  /*
-   * ההכנסות שייכות לחודש. הרשימה הציגה קודם את כולן בכל מצב, כך שבספטמבר
-   * נראו גם שורות של אוגוסט — הסכומים תמיד היו נכונים, רק הרשימה לא.
-   */
-  const [allMonthsIncome, setAllMonthsIncome] = useState(false)
-  const visibleIncomes = useMemo(
-    () => (allMonthsIncome ? state.incomes : state.incomes.filter((i) => activeInMonth(i, month))),
-    [state.incomes, month, allMonthsIncome],
-  )
-  /** השורה שנוספה עכשיו — הסמן עובר לשדה המקור שלה, כי זה מה שממלאים ראשון */
-  const [focusIncomeId, setFocusIncomeId] = useState<string | null>(null)
-
   const goalIdByTx = useMemo(() => {
     const map: Record<string, string | undefined> = {}
     for (const [id, a] of Object.entries(state.annotations)) map[id] = a.goalId
@@ -90,7 +73,18 @@ export default function PlanPanel({
   )
 
   const goalsMonthly = progress.reduce((s, p) => s + (p.monthlyNeeded ?? 0), 0)
-  const picture = monthlyPicture(state.incomes, transactions, goalsMonthly, month)
+  /** ההוצאות של כל חודש: מה שחויב בכרטיס, ומה שיצא ישירות מהחשבון */
+  const spending = useMemo(() => {
+    const total = new Map(direct)
+    for (const t of transactions) {
+      const m = transactionMonth(t)
+      total.set(m, (total.get(m) ?? 0) + t.amount)
+    }
+    return total
+  }, [transactions, direct])
+  const incomeLines = book.lines(month)
+  const directTotal = direct.get(month) ?? 0
+  const picture = monthlyPicture(book.total(month), spending.get(month) ?? 0, goalsMonthly)
   const totalRemaining = progress.reduce((s, p) => s + p.remaining, 0)
   const changesSaving = state.plannedChanges.reduce((s, c) => s + changeSaving(c), 0)
 
@@ -109,39 +103,13 @@ export default function PlanPanel({
 
   /* ---------- mutations ---------- */
 
-  function patchIncome(id: string, patch: Partial<Income>) {
-    onSetIncomes(
-      state.incomes.map((i) => {
-        if (i.id !== id) return i
-        const next = { ...i, ...patch }
-        /*
-         * הבורר הציג חודש גם כשלא נשמר כזה, ולכן הכנסה חד-פעמית "נעלמה"
-         * מהסיכום: ההשוואה מול undefined לעולם לא התאימה.
-         * מרגע שהסוג הוא חד-פעמי חייב להיות חודש בפועל.
-         */
-        if (next.kind === 'oneoff' && !next.month) next.month = month
-        if (next.kind === 'recurring') delete next.month
-        return next
-      }),
-    )
-  }
-  function addIncome() {
-    // בראש הרשימה: השורה החדשה היא זו שצריך למלא, ואין סיבה לגלול אליה
-    const income = newIncome(uid())
-    setFocusIncomeId(income.id)
-    onSetIncomes([income, ...state.incomes])
-  }
-  function removeIncome(id: string) {
-    onSetIncomes(state.incomes.filter((i) => i.id !== id))
-  }
-
   function patchGoal(id: string, patch: Partial<Goal>) {
     onSetGoals(state.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)))
   }
   function addGoal() {
     const goal: Goal = {
       id: uid(),
-      name: 'הוצאה גדולה חדשה',
+      name: tr('הוצאה גדולה חדשה'),
       emoji: '🎁',
       targetAmount: 0,
       paidManual: 0,
@@ -169,7 +137,7 @@ export default function PlanPanel({
     onSetChanges([
       {
         id: uid(),
-        name: 'הוצאה קבועה שמשתנה',
+        name: tr('הוצאה קבועה שמשתנה'),
         currentMonthly: 0,
         futureMonthly: 0,
         fromMonth: addMonths(month, 1),
@@ -182,22 +150,16 @@ export default function PlanPanel({
   }
 
   /*
-   * חלון של שנה לאחור וחצי שנה קדימה סביב החודש הפעיל, כך שהוא יושב
-   * בערך במרכז ואפשר לראות גם מה כבר מתוכנן קדימה.
+   * השנה שנגמרת בחודש הנוכחי, או בחודש שעל המסך אם הוא מאוחר יותר. חודש בלי הוצאות
+   * הוא חודש שלא יובא: עמודת הכנסה לבדה הייתה נראית כמו חודש שהכול נחסך בו.
    */
   const incomeExpensePoints = useMemo(() => {
-    const months: string[] = []
-    for (let i = -11; i <= 6; i++) months.push(addMonths(month, i))
-    const spend = new Map<string, number>()
-    for (const t of transactions) {
-      if (t.currency && t.currency !== 'ILS') continue
-      const m = transactionMonth(t)
-      spend.set(m, (spend.get(m) ?? 0) + t.amount)
-    }
-    return months
-      .map((m) => ({ month: m, income: incomeForMonth(state.incomes, m), expense: spend.get(m) ?? 0 }))
-      .filter((p) => p.income > 0 || p.expense > 0)
-  }, [state.incomes, transactions, month])
+    const thisMonth = todayIso().slice(0, 7)
+    const last = month > thisMonth ? month : thisMonth
+    return Array.from({ length: 12 }, (_, i) => addMonths(last, i - 11))
+      .map((m) => ({ month: m, income: book.total(m), expense: spending.get(m) ?? 0 }))
+      .filter((p) => p.expense > 0)
+  }, [book, spending, month])
 
   const monthOptions = useMemo(() => {
     // חלון של שנתיים קדימה ושנה אחורה — מספיק לכל תכנון סביר
@@ -220,7 +182,7 @@ export default function PlanPanel({
     const empty = g.targetAmount <= 0
     const covered = !empty && p.remaining === 0
     const due = goalDueMonth(g)
-    const dueLabel = g.targetDate ? shortDate(g.targetDate) : due ? monthLabel(due) : 'בלי מועד'
+    const dueLabel = g.targetDate ? shortDate(g.targetDate) : due ? monthLabel(due) : tr('בלי מועד')
     const mode: 'none' | 'month' | 'date' = g.targetDate ? 'date' : g.targetMonth ? 'month' : 'none'
 
     return (
@@ -230,7 +192,7 @@ export default function PlanPanel({
             className="goal-head"
             onClick={() => toggleGoal(g.id)}
             aria-expanded={open}
-            title={open ? 'סגירת הפרטים' : 'פתיחת הפרטים'}
+            title={open ? tr('סגירת הפרטים') : tr('פתיחת הפרטים')}
           >
             <span className="goal-emoji" aria-hidden>
               {g.emoji}
@@ -239,8 +201,8 @@ export default function PlanPanel({
               <b>{g.name}</b>
               <span className="mini-label">
                 {empty
-                  ? 'עוד לא הוזנה עלות'
-                  : `${ils(p.paid)} מתוך ${ils(g.targetAmount)} · ${p.percent}%`}
+                  ? tr('עוד לא הוזנה עלות')
+                  : `${trf('{part} מתוך {whole}', { part: ils(p.paid), whole: ils(g.targetAmount) })} · ${p.percent}%`}
                 {' · '}
                 {dueLabel}
               </span>
@@ -264,9 +226,9 @@ export default function PlanPanel({
           <button
             className="icon-btn sm danger"
             title={tr('מחיקת היעד')}
-            aria-label={`מחיקת ${g.name}`}
+            aria-label={trf('מחיקת "{name}"', { name: g.name })}
             onClick={() => {
-              if (confirm(`למחוק את "${g.name}"? הפעולה אינה הפיכה.`)) removeGoal(g.id)
+              if (confirm(trf('למחוק את "{name}"? הפעולה אינה הפיכה.', { name: g.name }))) removeGoal(g.id)
             }}
           >
             <IconClose size={15} />
@@ -311,22 +273,21 @@ export default function PlanPanel({
                   checked={!!g.done}
                   onChange={(e) => patchGoal(g.id, { done: e.target.checked })}
                 />
-                <span>{g.done ? '✅ בארכיון' : 'סמנו כשהיעד סגור — יעבור לארכיון'}</span>
+                <span>{g.done ? tr('✅ בארכיון') : tr('סמנו כשהיעד סגור — יעבור לארכיון')}</span>
               </label>
               <button
                 className="link-btn spacer"
                 onClick={() => onShowGoalExpenses(g.id)}
                 title={tr('מעבר למסך העסקאות עם סינון לפי היעד')}
               >
-                🔎 הצגת ההוצאות ({relatedCount[g.id] ?? 0}) ←
+                {trf('🔎 הצגת ההוצאות ({n})', { n: relatedCount[g.id] ?? 0 })}
               </button>
             </div>
 
             <div className="mini-label" style={{ marginBottom: 12 }}>
-              שולם {ils(p.paid)} מתוך {ils(g.targetAmount)} · {p.percent}%
-              {p.paidFromTransactions > 0 && (
-                <> · מתוכם {ils(p.paidFromTransactions)} אותרו בעסקאות</>
-              )}
+              {trf('שולם {part} מתוך {whole}', { part: ils(p.paid), whole: ils(g.targetAmount) })} · {p.percent}%
+              {p.paidFromTransactions > 0 &&
+                ` · ${trf('מתוכם {sum} אותרו בעסקאות', { sum: ils(p.paidFromTransactions) })}`}
             </div>
 
             <div className="grid" style={{ gap: 9 }}>
@@ -414,29 +375,25 @@ export default function PlanPanel({
             >
               {g.done ? (
                 <>
-                  ✅ היעד בארכיון ואינו נכלל עוד בהפרשה החודשית.
-                  {p.paid < g.targetAmount && g.targetAmount > 0 && (
-                    <>
-                      {' '}
-                      נרשמו {ils(p.paid)} מתוך {ils(g.targetAmount)}.
-                    </>
-                  )}
+                  {tr('✅ היעד בארכיון ואינו נכלל עוד בהפרשה החודשית.')}
+                  {p.paid < g.targetAmount &&
+                    g.targetAmount > 0 &&
+                    ` ${trf('נרשמו {part} מתוך {whole}.', { part: ils(p.paid), whole: ils(g.targetAmount) })}`}
                 </>
               ) : empty ? (
-                <>✏️ מלאו את העלות הכוללת ואת המועד כדי שנחשב כמה להפריש בחודש.</>
+                tr('✏️ מלאו את העלות הכוללת ואת המועד כדי שנחשב כמה להפריש בחודש.')
               ) : covered ? (
-                <>✅ היעד מכוסה במלואו.</>
+                tr('✅ היעד מכוסה במלואו.')
               ) : p.overdue ? (
-                <>
-                  ⚠ המועד כבר עבר ונותרו <strong>{ils(p.remaining)}</strong>.
-                </>
+                trf('⚠ המועד כבר עבר ונותרו {sum}.', { sum: ils(p.remaining) })
               ) : p.monthlyNeeded !== null ? (
-                <>
-                  נותרו {ils(p.remaining)} על פני {p.monthsLeft} חודשים —{' '}
-                  <strong>{ils(p.monthlyNeeded)} בחודש</strong>
-                </>
+                trf('נותרו {sum} על פני {n} חודשים: {monthly} בחודש.', {
+                  sum: ils(p.remaining),
+                  n: p.monthsLeft ?? 0,
+                  monthly: ils(p.monthlyNeeded),
+                })
               ) : (
-                <>נותרו {ils(p.remaining)}. קבעו מועד כדי לחשב הפרשה חודשית.</>
+                trf('נותרו {sum}. קבעו מועד כדי לחשב הפרשה חודשית.', { sum: ils(p.remaining) })
               )}
             </div>
           </div>
@@ -455,9 +412,6 @@ export default function PlanPanel({
             {archivedGoals.length > 0 && <> · {archivedGoals.length} {tr('בארכיון')}</>}
           </div>
         </div>
-        <button className="btn" onClick={addIncome}>
-          {tr('הוספת הכנסה')}
-        </button>
       </div>
 
       {/* ---------- תמונת החודש ---------- */}
@@ -468,7 +422,7 @@ export default function PlanPanel({
             {ils(picture.income)}
           </div>
           <div className="stat-note">
-            {picture.income ? `קבוע: ${ils(recurringIncome(state.incomes))}` : 'הזינו הכנסות למטה'}
+            {picture.income ? incomeOrigin(incomeLines) : tr('עוד אין הכנסות בחודש הזה')}
           </div>
         </div>
         <div className="card">
@@ -476,7 +430,11 @@ export default function PlanPanel({
           <div className="stat-value tinted" style={{ color: 'var(--danger)' }}>
             {ils(picture.expenses)}
           </div>
-          <div className="stat-note">{monthLabel(month)} — מתוך נתוני האשראי</div>
+          <div className="stat-note">
+            {directTotal > 0
+              ? trf('כולל {sum} שיצאו ישירות מהחשבון', { sum: ils(directTotal) })
+              : tr('לפי חיובי הכרטיסים')}
+          </div>
         </div>
         <div className="card">
           <div className="stat-label">{tr('נשאר בסוף החודש')}</div>
@@ -487,7 +445,9 @@ export default function PlanPanel({
             {picture.income ? ils(picture.net) : '—'}
           </div>
           <div className="stat-note">
-            {picture.income ? `שיעור חיסכון ${picture.savingRate}%` : 'צריך הכנסות כדי לחשב'}
+            {picture.income
+              ? trf('שיעור חיסכון {p}%', { p: picture.savingRate })
+              : tr('צריך הכנסות כדי לחשב')}
           </div>
         </div>
         <div className="card">
@@ -498,13 +458,33 @@ export default function PlanPanel({
           >
             {picture.income ? ils(picture.free) : '—'}
           </div>
-          <div className="stat-note">הפרשה נדרשת: {ils(goalsMonthly)} בחודש</div>
+          <div className="stat-note">{trf('הפרשה נדרשת: {sum} בחודש', { sum: ils(goalsMonthly) })}</div>
         </div>
       </div>
 
       {picture.income > 0 && picture.free < 0 && (
         <div className="notice warn">{tr('בקצב הנוכחי חסרים')}{' '}<strong>{ils(Math.abs(picture.free))}</strong>{' '}{tr('בחודש כדי לעמוד בכל היעדים בזמן. אפשר לדחות חודש יעד, להוריד סכום יעד, או לקצץ בהוצאות — ראו "איפה לחסוך".')}</div>
       )}
+
+      {/* ---------- הכנסות ---------- */}
+      <div className={`grid top ${incomeExpensePoints.length > 1 ? 'cols-2' : ''}`}>
+        <IncomeCard
+          month={month}
+          monthOptions={monthOptions}
+          incomes={state.incomes}
+          book={book}
+          notes={notes}
+          onSetIncomes={onSetIncomes}
+          onImport={onImport}
+        />
+        {incomeExpensePoints.length > 1 && (
+          <div className="card">
+            <div className="card-title">{tr('הכנסות מול הוצאות')}</div>
+            <div className="card-sub">{tr('החודש הפעיל מסומן. חודש שההוצאה בו עלתה על ההכנסה מסומן באדום.')}</div>
+            <IncomeExpenseChart points={incomeExpensePoints} current={month} />
+          </div>
+        )}
+      </div>
 
       {/* ---------- יעדים / הוצאות גדולות ---------- */}
       <div className="card">
@@ -526,8 +506,8 @@ export default function PlanPanel({
               {ils(activeGoals.reduce((s, p) => s + p.goal.targetAmount, 0))}
             </div>
             <div className="stat-note">
-              {activeGoals.length} יעדים פעילים
-              {archivedGoals.length > 0 && ` · ${archivedGoals.length} בארכיון`}
+              {activeGoals.length} {tr('יעדים פעילים')}
+              {archivedGoals.length > 0 && ` · ${archivedGoals.length} ${tr('בארכיון')}`}
             </div>
           </div>
           <div className="card">
@@ -574,145 +554,6 @@ export default function PlanPanel({
         )}
       </div>
 
-      {/* ---------- הכנסות ---------- */}
-      <div className="card">
-        <div className="toolbar">
-          <div>
-            <div className="card-title">{tr('💼 הכנסות')}</div>
-            <div className="card-sub" style={{ marginBottom: 0 }}>{tr('קובץ האשראי מכיל רק הוצאות, ולכן את ההכנסות מזינים כאן. בלעדיהן אי אפשר לדעת כמה באמת נשאר בסוף החודש.')}</div>
-          </div>
-          <label className="spacer" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <input
-              type="checkbox"
-              checked={allMonthsIncome}
-              onChange={(e) => setAllMonthsIncome(e.target.checked)}
-            />
-            {tr('כל החודשים')}
-          </label>
-          <button className="add-btn spacer" onClick={addIncome} title={tr('הוספת הכנסה')} aria-label={tr('הוספת הכנסה')}>
-            <IconPlus size={19} />
-          </button>
-        </div>
-
-        {visibleIncomes.length === 0 ? (
-          <p className="dim">
-            {state.incomes.length
-              ? tr('אין הכנסות בחודש הזה. הוסיפו אחת, או הציגו את כל החודשים.')
-              : tr('עוד לא הוזנו הכנסות.')}
-          </p>
-        ) : (
-          <div className="table-wrap">
-            <table className="responsive income-table">
-              <thead>
-                <tr>
-                  <th style={{ minWidth: 170 }}>{tr('מקור')}</th>
-                  <th>{tr('של מי')}</th>
-                  <th>{tr('סוג')}</th>
-                  <th>{tr('חודש')}</th>
-                  <th className="num">{tr('סכום')}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {visibleIncomes.map((income) => (
-                  <tr key={income.id}>
-                    <td className="c-name" data-label={tr('מקור')}>
-                      <input
-                        type="text"
-                        value={income.name}
-                        placeholder={tr('למשל: משכורת, בונוס')}
-                        aria-label={tr('מקור')}
-                        autoFocus={income.id === focusIncomeId}
-                        onBlur={() => {
-                          if (income.id === focusIncomeId) setFocusIncomeId(null)
-                        }}
-                        onChange={(e) => patchIncome(income.id, { name: e.target.value })}
-                        style={{ minWidth: 150 }}
-                      />
-                    </td>
-                    <td className="c-owner" data-label={tr('של מי')}>
-                      <input
-                        type="text"
-                        value={income.owner ?? ''}
-                        aria-label={tr('של מי')}
-                        placeholder={tr('אני / בת הזוג')}
-                        onChange={(e) => patchIncome(income.id, { owner: e.target.value })}
-                        style={{ width: 120 }}
-                      />
-                    </td>
-                    <td className="c-kind" data-label={tr('סוג')}>
-                      <select
-                        value={income.kind}
-                        onChange={(e) =>
-                          patchIncome(income.id, { kind: e.target.value as Income['kind'] })
-                        }
-                      >
-                        <option value="recurring">{tr('קבועה כל חודש')}</option>
-                        <option value="oneoff">{tr('חד-פעמית')}</option>
-                      </select>
-                    </td>
-                    <td className="c-month" data-label={tr('חודש')}>
-                      {income.kind === 'oneoff' && !income.month && (
-                        <span className="pill optional" title={tr('הכנסה חד-פעמית בלי חודש אינה נספרת')}>{tr('בחרו חודש')}</span>
-                      )}
-                      {income.kind === 'oneoff' ? (
-                        <select
-                          value={income.month ?? month}
-                          onChange={(e) => patchIncome(income.id, { month: e.target.value })}
-                        >
-                          {monthOptions.map((m) => (
-                            <option key={m} value={m}>
-                              {monthLabel(m)}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="dim">{tr('כל חודש')}</span>
-                      )}
-                    </td>
-                    <td className="num c-amount" data-label={tr('סכום')}>
-                      <input
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={income.amount || ''}
-                        onChange={(e) =>
-                          patchIncome(income.id, { amount: Number(e.target.value) || 0 })
-                        }
-                        style={{ width: 110 }}
-                      />
-                    </td>
-                    <td className="c-del" data-label="">
-                      <button
-                        className="icon-btn sm danger"
-                        onClick={() => removeIncome(income.id)}
-                        title={tr('מחיקת ההכנסה')}
-                        aria-label={
-                          income.name.trim()
-                            ? trf('מחיקת "{name}"', { name: income.name })
-                            : tr('מחיקת ההכנסה')
-                        }
-                      >
-                        <IconClose size={15} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* ---------- הכנסה מול הוצאה לאורך זמן ---------- */}
-      {incomeExpensePoints.length > 1 && (
-        <div className="card">
-          <div className="card-title">{tr('📊 הכנסות מול הוצאות')}</div>
-          <div className="card-sub">{tr('החודש הפעיל מסומן. חודש שההוצאה בו עלתה על ההכנסה מסומן באדום.')}</div>
-          <IncomeExpenseChart points={incomeExpensePoints} current={month} />
-        </div>
-      )}
-
       {/* ---------- שינויים מתוכננים ---------- */}
       <div className="card">
         <div className="toolbar">
@@ -730,8 +571,10 @@ export default function PlanPanel({
         ) : (
           <>
             <div className="notice" style={{ marginBottom: 14 }}>
-              סך החיסכון החודשי אחרי שכל השינויים ייכנסו לתוקף:{' '}
-              <strong>{ils(changesSaving)}</strong> בחודש · {ils(changesSaving * 12)} בשנה.
+              {trf('אחרי שכל השינויים ייכנסו לתוקף תחסכו {monthly} בחודש, {yearly} בשנה.', {
+                monthly: ils(changesSaving),
+                yearly: ils(changesSaving * 12),
+              })}
             </div>
             <div className="table-wrap">
               <table className="responsive">
@@ -805,7 +648,7 @@ export default function PlanPanel({
                           className="icon-btn sm danger"
                           onClick={() => removeChange(c.id)}
                           title={tr('מחיקת השינוי')}
-                          aria-label={`מחיקת ${c.name}`}
+                          aria-label={trf('מחיקת "{name}"', { name: c.name })}
                         >
                           <IconClose size={15} />
                         </button>
@@ -819,15 +662,14 @@ export default function PlanPanel({
         )}
       </div>
 
-      {state.incomes.length > 0 && (
+      {book.regular > 0 && (
         <div className="card">
           <div className="card-title">{tr('תחזית קדימה')}</div>
           <div className="card-sub">
-            בהנחה שההכנסות נשארות כפי שהן וההוצאות דומות ל{monthLabel(month)}, כולל השינויים
-            המתוכננים.
+            {tr('ההכנסות הצפויות לפי החודשים האחרונים, ומה שצריך להפריש ממנן ליעדים.')}
           </div>
           <div className="table-wrap">
-            <table className="responsive">
+            <table className="lean">
               <thead>
                 <tr>
                   <th>{tr('חודש')}</th>
@@ -839,23 +681,23 @@ export default function PlanPanel({
               <tbody>
                 {[0, 1, 2, 3, 4, 5].map((i) => {
                   const m = addMonths(month, i)
-                  const inc = incomeForMonth(state.incomes, m)
+                  const inc = book.total(m)
                   const activeChanges = state.plannedChanges.filter((c) => m >= c.fromMonth)
                   const saved = activeChanges.reduce((s, c) => s + changeSaving(c), 0)
                   const dueGoals = progress.filter((p) => goalDueMonth(p.goal) === m)
                   return (
                     <tr key={m}>
-                      <td className="strong" data-label={tr('חודש')}>
+                      <td className="strong">
                         {monthLabel(m)}
                         {dueGoals.length > 0 && (
                           <div className="mini-label">
-                            יעד החודש: {dueGoals.map((p) => p.goal.name).join(', ')}
+                            {trf('יעד החודש: {names}', { names: dueGoals.map((p) => p.goal.name).join(', ') })}
                           </div>
                         )}
                       </td>
-                      <td className="num" data-label={tr('הכנסה צפויה')}>{ils(inc)}</td>
-                      <td className="num" data-label={tr('הפרשה ליעדים')}>{ils(goalsMonthly)}</td>
-                      <td className="num" data-label={tr('שינויים בהוצאות')} style={{ color: saved > 0 ? 'var(--ok)' : undefined }}>
+                      <td className="num">{ils(inc)}</td>
+                      <td className="num">{ils(goalsMonthly)}</td>
+                      <td className="num" style={{ color: saved > 0 ? 'var(--ok)' : undefined }}>
                         {saved > 0 ? `−${ils(saved)}` : '—'}
                       </td>
                     </tr>
@@ -871,7 +713,7 @@ export default function PlanPanel({
         <div className="card-title">{tr('🗓️ מחזור החיוב')}</div>
         <div className="card-sub">{tr('אם המשכורות נכנסות בתחילת החודש והאשראי נגבה ב-10, חודש קלנדרי חותך את התקופה באמצע. כאן קובעים באיזה יום נפתח מחזור חדש, וכל החישובים — סיכומים, תקציבים, מגמה והשוואות — עוברים לפיו.')}</div>
         <div className="cycle-row">
-          <label className="form-field" style={{ maxWidth: 220 }}>
+          <label className="form-field" style={{ maxWidth: 280 }}>
             <span>{tr('המחזור מתחיל ביום')}</span>
             <select
               value={state.settings?.cycleStartDay ?? 1}
@@ -880,7 +722,7 @@ export default function PlanPanel({
               <option value={1}>{tr('1 — חודש קלנדרי רגיל')}</option>
               {Array.from({ length: 27 }, (_, i) => i + 2).map((d) => (
                 <option key={d} value={d}>
-                  {d} בחודש
+                  {trf('{d} בחודש', { d })}
                 </option>
               ))}
             </select>
@@ -888,7 +730,7 @@ export default function PlanPanel({
           <div className="cycle-hint">
             {(state.settings?.cycleStartDay ?? 1) > 1 ? (
               <>
-                המחזור הנוכחי: <strong>{cycleRangeLabel(month)}</strong>
+                {tr('המחזור הנוכחי:')} <strong>{cycleRangeLabel(month)}</strong>
                 <div className="mini-label">{tr('חיוב שמתבצע לפני היום הזה נספר עדיין למחזור הקודם.')}</div>
               </>
             ) : (

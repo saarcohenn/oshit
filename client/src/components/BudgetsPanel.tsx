@@ -1,43 +1,43 @@
 import { useMemo } from 'react'
-import type { Budget, CategoryId, Transaction } from '../types'
+import type { Budget, CategoryId, Frequency, Transaction } from '../types'
 import { NECESSITY_LABEL } from '../lib/categories'
 import { useCategories } from '../lib/categoryContext'
-import { availableMonths, partialMonths, summarize } from '../lib/analytics'
+import { summarize, transactionMonth } from '../lib/analytics'
 import { budgetsForCategories } from '../lib/budgets'
+import { splitEvents } from '../lib/contextNotes'
 import { ils, monthLabel, pct, plural } from '../lib/format'
 import { tr, trf } from '../lib/i18n'
+import { buildSavings } from '../lib/savings'
+import type { NoteTools } from './ContextNotes'
 
 interface Props {
   transactions: Transaction[]
   month: string
   /** כל התקציבים השמורים — ייתכן שגם של קטגוריות שכבר נמחקו */
   budgets: Budget[]
+  frequencies: Record<string, Frequency>
+  notes: NoteTools
   onSetBudget: (category: CategoryId, limit: number) => void
 }
 
-/**
- * ממוצע ההוצאה בקטגוריה — בסיס טוב לקביעת תקציב.
- * חודשים חלקיים נשמטים מהחישוב, אחרת הם היו מושכים כל ממוצע כלפי מטה.
- */
-function averages(transactions: Transaction[]): Map<CategoryId, number> {
-  const partial = partialMonths(transactions)
-  const full = availableMonths(transactions).filter((m) => !partial.has(m))
-  const months = full.length ? full : availableMonths(transactions)
-  const result = new Map<CategoryId, number>()
-  if (!months.length) return result
-  for (const m of months) {
-    for (const c of summarize(transactions, m).byCategory) {
-      result.set(c.category, (result.get(c.category) ?? 0) + c.total)
-    }
-  }
-  for (const [k, v] of result) result.set(k, v / months.length)
-  return result
-}
-
-export default function BudgetsPanel({ transactions, month, budgets: saved, onSetBudget }: Props) {
+export default function BudgetsPanel({ transactions, month, budgets: saved, frequencies, notes, onSetBudget }: Props) {
   const cats = useCategories()
   const summary = useMemo(() => summarize(transactions, month), [transactions, month])
-  const avg = useMemo(() => averages(transactions), [transactions])
+  const { events } = useMemo(() => splitEvents(transactions, notes.notes), [transactions, notes.notes])
+  /*
+   * ממוצע ההוצאה בקטגוריה הוא בסיס טוב לתקציב, והוא אותו ממוצע של מסך החיסכון: בלי
+   * אירועים, בלי קנייה גדולה אחת שהייתה קובעת תקציב לשנה, ועם חשבון שנתי לפי חלקו.
+   */
+  const avg = useMemo(
+    () => buildSavings({ transactions, notes: notes.notes, budgets: [], frequencies, cats, window: 12 }).averages,
+    [transactions, notes.notes, frequencies, cats],
+  )
+
+  /** כמה מההוצאה החודש בקטגוריה הוא אירוע. חריגה בגלל ספה היא לא חריגה של הרגלים */
+  const oneOff = new Map<CategoryId, number>()
+  for (const t of events.flatMap((e) => e.transactions)) {
+    if (transactionMonth(t) === month) oneOff.set(t.category, (oneOff.get(t.category) ?? 0) + t.amount)
+  }
 
   /*
    * רק תקציבים של קטגוריות שמוצגות בטבלה. לתקציב של קטגוריה שנמחקה אין
@@ -60,7 +60,7 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, onSe
    */
   function suggestAll() {
     for (const cat of cats.list) {
-      const value = avg.get(cat.id) ?? 0
+      const value = avg[cat.id] ?? 0
       if (value < 50) continue
       onSetBudget(cat.id, Math.round(value / 50) * 50)
     }
@@ -88,7 +88,7 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, onSe
         <div className="card">
           <div className="stat-label">{tr('סך התקציב שהוגדר')}</div>
           <div className="stat-value">{totalBudget ? ils(totalBudget) : '—'}</div>
-          <div className="stat-note">{plural(budgets.length, 'קטגוריה', 'קטגוריות')} מתוקצבות</div>
+          <div className="stat-note">{plural(budgets.length, 'קטגוריה מתוקצבת', 'קטגוריות מתוקצבות')}</div>
         </div>
         <div className="card">
           <div className="stat-label">{tr('נוצל מתוך התקציב')}</div>
@@ -98,7 +98,7 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, onSe
           >
             {totalBudget ? `${pct(budgetedSpend, totalBudget)}%` : '—'}
           </div>
-          <div className="stat-note">{ils(budgetedSpend)} מתוך {ils(totalBudget)}</div>
+          <div className="stat-note">{trf('{part} מתוך {whole}', { part: ils(budgetedSpend), whole: ils(totalBudget) })}</div>
         </div>
         <div className="card">
           <div className="stat-label">{tr('חריגות')}</div>
@@ -116,14 +116,14 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, onSe
       <div className="card flush">
         <div className="toolbar card-pad">
           <div>
-            <div className="card-title">תקציב חודשי — {monthLabel(month)}</div>
-            <div className="card-sub" style={{ marginBottom: 0 }}>{tr('קבעו תקרה לכל קטגוריה. הפס מראה כמה כבר נוצל בחודש הנבחר. "ממוצע חודשי" מחושב מהחודשים המלאים שיובאו בלבד.')}</div>
+            <div className="card-title">{trf('תקציב חודשי, {month}', { month: monthLabel(month) })}</div>
+            <div className="card-sub" style={{ marginBottom: 0 }}>{tr('קבעו תקרה לכל קטגוריה. הפס מראה כמה כבר נוצל בחודש הנבחר. הממוצע מחושב מהחודשים המלאים, בלי קניות חד-פעמיות ואירועים.')}</div>
           </div>
           <button className="btn ghost spacer" onClick={suggestAll}>{tr('✨ הצעה לפי הממוצע שלכם')}</button>
         </div>
 
         <div className="table-wrap">
-          <table className="responsive">
+          <table className="packed budgets responsive">
             <thead>
               <tr>
                 <th>{tr('קטגוריה')}</th>
@@ -146,16 +146,23 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, onSe
                   ratio > 1 ? 'var(--danger-fill)' : ratio > 0.85 ? 'var(--viz-semi)' : cat.color
 
                 return (
-                  <tr key={cat.id}>
-                    <td data-label={tr('קטגוריה')}>
+                  <tr key={cat.id} className={limit ? undefined : 'unset'}>
+                    <td className="budget-name" data-label={tr('קטגוריה')}>
                       <span aria-hidden>{cat.emoji}</span> {cat.name}
                     </td>
-                    <td data-label={tr('נחיצות')}>
+                    <td className="budget-need" data-label={tr('נחיצות')}>
                       <span className={`pill ${cat.necessity}`}>{tr(NECESSITY_LABEL[cat.necessity])}</span>
                     </td>
-                    <td className="num dim" data-label={tr('ממוצע חודשי')}>{avg.has(cat.id) ? ils(avg.get(cat.id)!) : '—'}</td>
-                    <td className="num strong" data-label={tr('הוצאה בפועל')}>{used ? ils(used) : '—'}</td>
-                    <td data-label={tr('ניצול')}>
+                    <td className="num dim budget-average" data-label={tr('ממוצע חודשי')}>{avg[cat.id] ? ils(avg[cat.id]) : '—'}</td>
+                    <td className="num strong budget-spent" data-label={tr('הוצאה בפועל')}>
+                      <span>
+                        {used ? ils(used) : '—'}
+                        {oneOff.has(cat.id) && (
+                          <div className="mini-label">{trf('מתוכם {sum} חד-פעמי', { sum: ils(oneOff.get(cat.id)!) })}</div>
+                        )}
+                      </span>
+                    </td>
+                    <td className="budget-used" data-label={tr('ניצול')}>
                       {limit ? (
                         <>
                           <div className="bar">
@@ -171,7 +178,7 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, onSe
                         <span className="dim">{tr('לא הוגדר')}</span>
                       )}
                     </td>
-                    <td className="num" data-label={tr('תקציב')}>
+                    <td className="num budget-limit" data-label={tr('תקציב')}>
                       <input
                         type="number"
                         min={0}
@@ -179,10 +186,11 @@ export default function BudgetsPanel({ transactions, month, budgets: saved, onSe
                         style={{ width: 96 }}
                         value={limit || ''}
                         placeholder="—"
+                        aria-label={trf('תקציב חודשי ל{name}', { name: cat.name })}
                         onChange={(e) => onSetBudget(cat.id, Number(e.target.value) || 0)}
                       />
                     </td>
-                    <td className="num strong" data-label={tr('נשאר')} style={{ color: limit && remaining < 0 ? 'var(--danger)' : undefined }}>
+                    <td className="num strong budget-left" data-label={tr('נשאר')} style={{ color: limit && remaining < 0 ? 'var(--danger)' : undefined }}>
                       {limit ? ils(remaining) : '—'}
                     </td>
                   </tr>

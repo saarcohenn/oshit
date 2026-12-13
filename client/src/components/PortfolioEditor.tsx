@@ -113,6 +113,7 @@ export default function PortfolioEditor({ householdId, isOwner, portfolio, symbo
       )}
 
       <form
+        className="portfolio-form"
         onSubmit={(e) => {
           e.preventDefault()
           void save()

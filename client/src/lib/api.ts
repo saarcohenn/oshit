@@ -8,6 +8,9 @@ import type {
   AgentsBudget,
   AgentsSnapshot,
   AppState,
+  OshSnapshot,
+  OshTurn,
+  ProposalStatus,
 } from '../types'
 
 /** בעלים: הכול. עריכה: ייבוא, קטגוריות ותקציבים. צפייה: קריאה בלבד */
@@ -317,6 +320,28 @@ export const api = {
 
   agentsDemo: (id: string) =>
     request<{ ok: true; alreadyRunning: boolean }>(`/households/${id}/agents/demo`, { method: 'POST' }),
+
+  /* ---------------- השיחה עם Osh ---------------- */
+
+  osh: (id: string) => request<OshSnapshot>(`/households/${id}/osh`),
+
+  /** הודעה בשיחה, או בקשה להצעות חיסכון חדשות. התשובה מגיעה בזרם העדכונים */
+  askOsh: (id: string, input: { kind: OshTurn['kind']; text: string; lang: 'he' | 'en' }) =>
+    request<OshTurn>(`/households/${id}/osh/turns`, { method: 'POST', body: JSON.stringify(input) }),
+
+  clearOsh: (id: string) => request<void>(`/households/${id}/osh/turns`, { method: 'DELETE' }),
+
+  /** ביטול הודעה ששירות הסוכנים עוד לא אסף */
+  cancelOsh: (id: string, turn: string) => request<void>(`/households/${id}/osh/turns/${turn}`, { method: 'DELETE' }),
+
+  resolveOshProposal: (id: string, turn: string, index: number, status: ProposalStatus) =>
+    request<void>(`/households/${id}/osh/turns/${turn}/proposals/${index}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    }),
+
+  shareOshPlan: (id: string, plan: boolean) =>
+    request<OshSnapshot>(`/households/${id}/osh/share`, { method: 'PUT', body: JSON.stringify({ plan }) }),
 
   putState: (id: string, state: AppState, version: number, signal?: AbortSignal) =>
     request<{ ok: true; version: number }>(`/households/${id}/state`, {

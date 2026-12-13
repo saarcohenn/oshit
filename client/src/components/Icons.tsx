@@ -57,14 +57,6 @@ export const IconBudget = ({ size = 19, className }: IconProps) => (
   </svg>
 )
 
-/** חיובים קבועים — חץ מעגלי */
-export const IconRecurring = ({ size = 19, className }: IconProps) => (
-  <svg {...base(size, className)}>
-    <path d="M20.5 12a8.5 8.5 0 1 1-2.8-6.3" />
-    <path d="M20.5 4.2V9.4h-5.2" />
-  </svg>
-)
-
 /** איפה לחסוך — נורה, כלומר הצעות */
 export const IconSavings = ({ size = 19, className }: IconProps) => (
   <svg {...base(size, className)}>
@@ -353,5 +345,78 @@ export const IconLang = ({ size = 18, className }: IconProps) => (
 export const IconEnter = ({ size = 16, className }: IconProps) => (
   <svg {...base(size, className)}>
     <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l4-4-4-4M14 12H4" />
+  </svg>
+)
+
+/** השיחה עם Osh — בועת דיבור */
+export const IconChat = ({ size = 19, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M20.5 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.8-2.6A7.5 7.5 0 1 1 20.5 11.5Z" />
+    <path d="M9.5 10h7" />
+    <path d="M9.5 13.5h4.5" />
+  </svg>
+)
+
+/** חישוב מחדש — שני חצים במעגל */
+export const IconRefresh = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M20 11a8 8 0 0 0-14.3-4L4 9" />
+    <path d="M4 4.5V9h4.5" />
+    <path d="M4 13a8 8 0 0 0 14.3 4L20 15" />
+    <path d="M20 19.5V15h-4.5" />
+  </svg>
+)
+
+/** תצוגת כרטיסים */
+export const IconCards = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <rect x="3.5" y="4" width="7.5" height="7" rx="1.8" />
+    <rect x="13" y="4" width="7.5" height="7" rx="1.8" />
+    <rect x="3.5" y="13" width="7.5" height="7" rx="1.8" />
+    <rect x="13" y="13" width="7.5" height="7" rx="1.8" />
+  </svg>
+)
+
+/** תצוגת טבלה */
+export const IconTable = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+    <path d="M3.5 9.5h17" />
+    <path d="M3.5 14.5h17" />
+    <path d="M10 9.5v10" />
+  </svg>
+)
+
+/** תצוגת גרף — עמודות אופקיות */
+export const IconBars = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M20 4v16" />
+    <path d="M17 7H6" />
+    <path d="M17 12h-8" />
+    <path d="M17 17h-4.5" />
+  </svg>
+)
+
+/** נעול — מה שלא יוצא מכאן */
+export const IconLock = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <rect x="5" y="10.5" width="14" height="9.5" rx="2.2" />
+    <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+  </svg>
+)
+
+/** שליחה — חץ למעלה, שנראה אותו דבר בשני הכיוונים */
+export const IconSend = ({ size = 18, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M12 19V5.5" />
+    <path d="m6 11 6-6 6 6" />
+  </svg>
+)
+
+/** עריכה — עיפרון */
+export const IconPencil = ({ size = 15, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M4.5 19.5 5.6 15 15.8 4.8a1.9 1.9 0 0 1 2.7 0l.7.7a1.9 1.9 0 0 1 0 2.7L9 18.4l-4.5 1.1Z" />
+    <path d="m13.8 6.8 3.4 3.4" />
   </svg>
 )

@@ -1,7 +1,6 @@
-import type { Goal, Income, PlannedChange, Transaction } from '../types'
-import { transactionMonth } from './analytics'
+import type { Goal, Income, PlannedChange, Transaction, TxAnnotation } from '../types'
 
-/** הכנסה צפויה בחודש נתון: כל הקבועות + החד-פעמיות שמשויכות לאותו חודש */
+/** האם ההכנסה שהוקלדה חלה על החודש. כמה באמת נכנס קובע קובץ העו"ש (lib/income.ts) */
 export function activeInMonth(i: Income, month: string): boolean {
   if (i.kind !== 'recurring') return i.month === month
   // הכנסה קבועה חלה מהחודש שהוגדר ואילך. בלי גבולות היא חלה תמיד,
@@ -9,19 +8,6 @@ export function activeInMonth(i: Income, month: string): boolean {
   if (i.fromMonth && month < i.fromMonth) return false
   if (i.toMonth && month > i.toMonth) return false
   return true
-}
-
-export function incomeForMonth(incomes: Income[], month: string): number {
-  return incomes.reduce((sum, i) => (activeInMonth(i, month) ? sum + i.amount : sum), 0)
-}
-
-/** סדרת ההכנסה לאורך חודשים — הבסיס לגרף */
-export function incomeSeries(incomes: Income[], months: string[]) {
-  return months.map((month) => ({ month, total: incomeForMonth(incomes, month) }))
-}
-
-export function recurringIncome(incomes: Income[]): number {
-  return incomes.filter((i) => i.kind === 'recurring').reduce((s, i) => s + i.amount, 0)
 }
 
 /**
@@ -96,6 +82,17 @@ export function goalProgress(
   return { goal, paidFromTransactions, paid, remaining, percent, monthsLeft, monthlyNeeded, overdue }
 }
 
+/** כמה צריך להפריש בחודש כדי להגיע לכל היעדים בזמן */
+export function goalsMonthlyNeeded(
+  goals: Goal[],
+  transactions: Transaction[],
+  annotations: Record<string, TxAnnotation>,
+  month: string,
+): number {
+  const goalIdByTx = Object.fromEntries(Object.entries(annotations).map(([id, a]) => [id, a.goalId]))
+  return goals.reduce((sum, g) => sum + (goalProgress(g, transactions, goalIdByTx, month).monthlyNeeded ?? 0), 0)
+}
+
 /**
  * העסקאות שנספרות ליעד.
  * שני מקורות: עסקה ששויכה ליעד ידנית, ועסקה בקטגוריה המקושרת שלא שויכה לשום יעד אחר.
@@ -155,16 +152,7 @@ export interface MonthlyPicture {
   savingRate: number
 }
 
-export function monthlyPicture(
-  incomes: Income[],
-  transactions: Transaction[],
-  goalsMonthly: number,
-  month: string,
-): MonthlyPicture {
-  const income = incomeForMonth(incomes, month)
-  const expenses = transactions
-    .filter((t) => transactionMonth(t) === month)
-    .reduce((s, t) => s + t.amount, 0)
+export function monthlyPicture(income: number, expenses: number, goalsMonthly: number): MonthlyPicture {
   const net = income - expenses
   return {
     income,

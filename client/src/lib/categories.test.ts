@@ -62,6 +62,10 @@ const state = (): AppState => ({
     { category: 'travel', limit: 1500 },
   ],
   goals: [goal('wedding', 'garden'), goal('trip', 'travel'), goal('food', 'groceries'), goal('manual')],
+  contextNotes: [
+    { id: 'n1', text: 'שתלנו עצים', effect: 'one_time', category: 'garden', source: 'manual', createdAt: '2026-12-01' },
+    { id: 'n2', text: 'חופשה', effect: 'one_time', category: 'travel', source: 'chat', createdAt: '2026-12-02' },
+  ],
 })
 
 describe('מחיקת קטגוריה שיש לה עסקאות, עם העברה', () => {
@@ -82,6 +86,11 @@ describe('מחיקת קטגוריה שיש לה עסקאות, עם העברה', 
     expect(next.budgets.map((b) => b.category)).toEqual(['groceries', 'travel'])
   })
 
+  it('ההקשר שתיאר את הקטגוריה עובר יחד עם הקניות שלו', () => {
+    const next = deleteWithMove(state(), 'garden', 'groceries')
+    expect(next.contextNotes.map((n) => n.category)).toEqual(['groceries', 'travel'])
+  })
+
   it('העברה לקטגוריה קיימת אחרת משאירה את היעדים שלה כמו שהם', () => {
     const next = deleteWithMove(state(), 'garden', 'groceries')
     expect(next.merchantRules[0].category).toBe('groceries')
@@ -98,6 +107,12 @@ describe('מחיקת קטגוריה בלי עסקאות', () => {
     // הכינוי נשאר; רק הקטגוריה המתה יוצאת, וייבוא עתידי יסווג אוטומטית
     expect(next.merchantRules[1]).toEqual({ merchantKey: 'AIRLINE', category: undefined, alias: 'טיסות' })
     expect(next.merchantRules[0]).toEqual(state().merchantRules[0])
+  })
+
+  it('הקשר על הקטגוריה נשאר עם הטקסט שלו, בלי לתפוס קניות', () => {
+    const next = withCategories(state(), without('travel'))
+    expect(next.contextNotes[1]).toMatchObject({ text: 'חופשה', category: undefined })
+    expect(next.contextNotes[0]).toEqual(state().contextNotes[0])
   })
 
   it('יעד בלי קטגוריה מקושרת לא משתנה', () => {

@@ -16,6 +16,7 @@ export const EMPTY_STATE: AppState = {
   goals: [],
   plannedChanges: [],
   accountMovements: [],
+  contextNotes: [],
 }
 
 export function loadState(): AppState {
@@ -36,6 +37,7 @@ export function loadState(): AppState {
       goals: parsed.goals ?? [],
       plannedChanges: parsed.plannedChanges ?? [],
       accountMovements: parsed.accountMovements ?? [],
+      contextNotes: parsed.contextNotes ?? [],
     }
   } catch {
     return EMPTY_STATE
