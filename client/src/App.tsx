@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AccountMovement,
   Budget,
+  Category,
   CategoryId,
   Frequency,
   MerchantRule,
@@ -18,6 +19,8 @@ import { setCycleStartDay } from './lib/cycle'
 import { addMonths } from './lib/plan'
 import { api, type AuthUser, type InviteInfo } from './lib/api'
 import { availableMonths, summarize, transactionMonth } from './lib/analytics'
+import { budgetsForCategories } from './lib/budgets'
+import { reassignTransactions, withCategories } from './lib/categories'
 import { monthLabel } from './lib/format'
 import { applyTheme, loadTheme, type Theme } from './lib/theme'
 import { tr, trf, useLang } from './lib/i18n'
@@ -548,21 +551,19 @@ function AppShell({
     setTab('import')
   }
 
-  /** מעביר עסקאות מקטגוריה שנמחקה אל קטגוריה אחרת */
+  /**
+   * שומר את ערכת הקטגוריות, ומנתק תקציבים, יעדים וכללי בית עסק מקטגוריה שהוסרה.
+   *
+   * כל מחיקה של קטגוריה מגיעה לכאן: גם זו שהעבירה קודם עסקאות (reassignCategory)
+   * וגם זו שלא היו לה עסקאות.
+   */
+  function setCategories(categories: Category[]) {
+    setState((prev) => withCategories(prev, categories))
+  }
+
+  /** מעביר עסקאות, וכללי בית עסק, מקטגוריה שנמחקת אל קטגוריה אחרת */
   function reassignCategory(from: CategoryId, to: CategoryId) {
-    setState((prev) => ({
-      ...prev,
-      transactions: prev.transactions.map((t) =>
-        t.category === from ? { ...t, category: to } : t,
-      ),
-      merchantRules: prev.merchantRules.map((r) =>
-        r.category === from ? { ...r, category: to } : r,
-      ),
-      budgets: prev.budgets.filter((b) => b.category !== from),
-      goals: prev.goals.map((g) =>
-        g.linkedCategory === from ? { ...g, linkedCategory: to } : g,
-      ),
-    }))
+    setState((prev) => reassignTransactions(prev, from, to))
   }
 
   /** מעלה לשרת נתונים שנשמרו בגרסה שרצה כולה בדפדפן */
@@ -601,7 +602,7 @@ function AppShell({
    * ומספר העסקאות בחודש בשקט, כהקשר.
    */
   const monthSummary = useMemo(() => summarize(transactions, activeMonth), [transactions, activeMonth])
-  const budgetOverruns = state.budgets.filter((b) => {
+  const budgetOverruns = budgetsForCategories(state.budgets, state.categories).filter((b) => {
     const spent = monthSummary.byCategory.find((c) => c.category === b.category)?.total ?? 0
     return spent > b.limit
   }).length
@@ -971,10 +972,15 @@ function AppShell({
               />
             )}
             {tab === 'categories' && (
+              /*
+               * השימוש נספר על העסקאות אחרי כללי בית העסק, כי שם נשמר כל שיוך ידני.
+               * על העסקאות הגולמיות, קטגוריה שכל העסקאות שלה שויכו ידנית נראתה
+               * לא בשימוש, ונמחקה בלי לשאול לאן להעביר אותן.
+               */
               <CategoriesPanel
                 categories={state.categories}
-                transactions={state.transactions}
-                onChange={(categories) => setState((p) => ({ ...p, categories }))}
+                transactions={transactions}
+                onChange={setCategories}
                 onReassign={reassignCategory}
               />
             )}

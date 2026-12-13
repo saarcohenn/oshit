@@ -1,4 +1,5 @@
-import type { Category, CategoryId, Necessity } from '../types'
+import type { AppState, Category, CategoryId, Necessity } from '../types'
+import { budgetsForCategories } from './budgets'
 
 export const NECESSITY_LABEL: Record<Necessity, string> = {
   mandatory: 'חובה',
@@ -66,4 +67,52 @@ export function guessCategory(merchant: string, categories: Category[]): Categor
     }
   }
   return FALLBACK_CATEGORY
+}
+
+/**
+ * מעביר לקטגוריה אחרת את העסקאות של קטגוריה שנמחקת: גם את אלה שסווגו אליה
+ * אוטומטית, וגם את כללי בית העסק שמפנים אליה (שם נשמר כל שיוך ידני).
+ * יעדים ותקציבים לא עוברים — withCategories מטפל בהם כשהקטגוריה יוצאת מהערכה.
+ */
+export function reassignTransactions(state: AppState, from: CategoryId, to: CategoryId): AppState {
+  return {
+    ...state,
+    transactions: state.transactions.map((t) => (t.category === from ? { ...t, category: to } : t)),
+    merchantRules: state.merchantRules.map((r) => (r.category === from ? { ...r, category: to } : r)),
+  }
+}
+
+/**
+ * שומר ערכת קטגוריות חדשה, ומנתק את מה שעוד הצביע על קטגוריה שיצאה ממנה.
+ *
+ * - תקציב של קטגוריה שאינה קיימת נמחק. לא היה לו מקום במסך, אבל הוא נספר בסך.
+ * - יעד שהיה מקושר אליה מתנתק, וממשיך לספור רק עסקאות ששויכו אליו ידנית.
+ *   הוא לא עובר לקטגוריית ההעברה: ברירת המחדל שלה היא "שונות", ושם הוא היה
+ *   סופר כל עסקה כתשלום עבורו.
+ * - כלל בית עסק שעוד מפנה אליה מאבד את הקטגוריה, והעסקאות הבאות של בית העסק
+ *   יסווגו אוטומטית. כלל שיש מאחוריו עסקאות כבר הועבר ב-reassignTransactions,
+ *   ולכן נשארים כאן רק כללים של בתי עסק שאין להם עסקאות.
+ *
+ * יעדים וכללים מתנתקים רק מקטגוריות שהוסרו בשינוי הזה. קישור ישן לקטגוריה
+ * שנמחקה מזמן עוד סופר עסקאות שכללים ישנים מפנים לאותו מזהה, ושינוי של צבע
+ * או של שם בקטגוריה אחרת לא אמור לנתק אותו בשקט.
+ */
+export function withCategories(state: AppState, categories: Category[]): AppState {
+  const kept = new Set(categories.map((c) => c.id))
+  const removed = new Set(state.categories.map((c) => c.id).filter((id) => !kept.has(id)))
+  const next: AppState = {
+    ...state,
+    categories,
+    budgets: budgetsForCategories(state.budgets, categories),
+  }
+  if (!removed.size) return next
+  return {
+    ...next,
+    goals: state.goals.map((g) =>
+      g.linkedCategory && removed.has(g.linkedCategory) ? { ...g, linkedCategory: undefined } : g,
+    ),
+    merchantRules: state.merchantRules.map((r) =>
+      r.category && removed.has(r.category) ? { ...r, category: undefined } : r,
+    ),
+  }
 }
