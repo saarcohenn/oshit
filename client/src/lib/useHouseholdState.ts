@@ -67,8 +67,15 @@ export function useHouseholdState() {
   const loadedFor = useRef<string | null>(null)
   /** הגרסה הגבוהה ביותר שהשרת הודיע עליה במשק הבית שעל המסך */
   const remoteVersion = useRef(0)
-  /** מתקדם בכל פתיחה של משק בית. תשובה לטעינה מלפניה כבר לא שייכת למסך */
-  const opening = useRef(0)
+  /**
+   * משק הבית שנפתח אחרון: זה שעל המסך, או שבדרך אליו. אובייקט חדש בכל פתיחה,
+   * ולכן תשובה לטעינה מלפניה כבר לא שייכת למסך, גם אם חזרו לאותו בית.
+   *
+   * מי שחיכה לשרת שואל כאן איזה בית פתוח, ולא את activeId: הוא נשאר הבית
+   * שהיה פעיל כשהפעולה התחילה. כך שמירת פרטים שחזרה אחרי מעבר הציגה את הבית
+   * הקודם תחת השם של החדש, ומה שנערך שם נשמר בקודם.
+   */
+  const opened = useRef<{ id: string } | null>(null)
 
   /** מציג מצב שלם של משק בית. מרגע זה אפשר לערוך אותו */
   const show = useCallback((id: string, next: AppState) => {
@@ -91,13 +98,15 @@ export function useHouseholdState() {
         loadedFor.current = null
         setLoaded(false)
         remoteVersion.current = 0
-        opening.current++
+        opened.current = { id }
         queue.drop(id)
       }
-      const asked = opening.current
+      const asked = opened.current
+      // רענון של בית שכבר יצאנו ממנו: אין מה לעדכן על המסך, והוא ייטען כשיחזרו אליו
+      if (asked?.id !== id) return
       try {
         const { version, ...next } = await api.getState(id)
-        if (opening.current !== asked) return // נפתח בינתיים משק בית אחר
+        if (opened.current !== asked) return // נפתח בינתיים משק בית אחר
         const loadedVersion = version ?? 0
         remoteVersion.current = Math.max(remoteVersion.current, loadedVersion)
         /*
@@ -109,7 +118,7 @@ export function useHouseholdState() {
         queue.track(id, loadedVersion)
         show(id, { ...EMPTY_STATE, ...next })
       } catch (err) {
-        if (opening.current !== asked) return
+        if (opened.current !== asked) return
         setLoadStatus('offline')
         setLoadError((err as Error).message)
       }
@@ -132,7 +141,7 @@ export function useHouseholdState() {
       if (leaving !== id) setConflicts((all) => all.filter((c) => c.householdId !== leaving))
       const kept = queue.unsavedState(id)
       if (!kept) return loadHousehold(id)
-      opening.current++
+      opened.current = { id }
       remoteVersion.current = 0
       show(id, kept)
     },
@@ -335,45 +344,53 @@ export function useHouseholdState() {
     async (id: string, patch: Partial<{ name: string; emoji: string; kind: HouseholdKind; color: string }>) => {
       await api.updateHousehold(id, patch)
       await refreshHouseholds()
-      if (patch.kind && id === activeId) await loadHousehold(id, true)
+      if (patch.kind) await loadHousehold(id, true)
     },
-    [activeId, refreshHouseholds, loadHousehold],
+    [refreshHouseholds, loadHousehold],
   )
 
+  /**
+   * עריכה של מה שעל המסך. מחזירה אם היא נקלטה.
+   *
+   * העריכה שייכת לבית שהיה פעיל ברינדור שממנו היא באה. פעולה שלוקחת זמן, כמו
+   * קריאה של קובצי בנק, יכולה להסתיים אחרי מעבר לבית אחר, ואסור לה לכתוב לתוכו.
+   */
   const guardedSetState = useCallback(
-    (next: SetStateAction<AppState>) => {
+    (next: SetStateAction<AppState>): boolean => {
       if (readOnlyRef.current) {
         setBlockedAt(Date.now())
-        return
+        return false
       }
       const id = loadedFor.current
       // באמצע מעבר, או אחרי טעינה שנכשלה, על המסך עוד מצב של בית אחר. עריכה
       // שלו לא הייתה נשמרת בשום מקום, ועדיף שלא תיראה כאילו כן
-      if (!id) return
+      if (!id || id !== activeId) return false
       /*
        * המצב הבא מחושב כאן ולא בתוך setState, כדי שהעריכה תירשם כלא שמורה
        * מיד: טעינה שחוזרת לפני הרינדור הייתה רואה מסך נקי ודורסת אותה.
        */
       const edited = typeof next === 'function' ? next(stateRef.current) : next
-      if (edited === stateRef.current) return
+      if (edited === stateRef.current) return true
       stateRef.current = edited
       setState(edited)
       queue.edit(id, edited)
+      return true
     },
-    [queue],
+    [queue, activeId],
   )
 
   const deleteHousehold = useCallback(
     async (id: string) => {
       await api.deleteHousehold(id)
       const list = await refreshHouseholds()
-      if (id === activeId) {
+      // מי שעבר לבית אחר בזמן שהמחיקה הייתה בדרך נשאר בו
+      if (opened.current?.id === id) {
         const next = list[0]?.id ?? null
         setActiveId(next)
         if (next) await openHousehold(next)
       }
     },
-    [activeId, refreshHouseholds, openHousehold],
+    [refreshHouseholds, openHousehold],
   )
 
   /**
@@ -430,6 +447,7 @@ export function useHouseholdState() {
     pendingLocalImport,
     consumeLocalImport,
     subscribeAgentEvents,
-    reload: () => (activeId ? loadHousehold(activeId) : Promise.resolve()),
+    /** טעינה מלאה של הבית הזה, אם הוא עוד על המסך. אם עברו לאחר, הוא ייטען כשיחזרו אליו */
+    reload: () => (activeId && opened.current?.id === activeId ? loadHousehold(activeId) : Promise.resolve()),
   }
 }

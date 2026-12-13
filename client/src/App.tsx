@@ -237,6 +237,12 @@ function AppShell({
   const [screen, setScreen] = useState<'app' | 'settings'>('app')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('households')
   const [dialog, setDialog] = useState<'new' | 'join' | null>(null)
+  /**
+   * קבצים שקריאתם הסתיימה כשמשק הבית שלהם כבר לא היה על המסך. הם לא נכתבים
+   * לבית שהחליף אותו, והרשימה נשארת עד שסוגרים אותה או מייבאים אותם שוב:
+   * בלעדיה הייבוא היה נראה שלם.
+   */
+  const [missedFiles, setMissedFiles] = useState<Array<{ householdId: string; name: string }>>([])
 
   function openSettings(section: SettingsSection) {
     setSettingsSection(section)
@@ -324,12 +330,24 @@ function AppShell({
 
   const activeMonth = month && months.includes(month) ? month : months[0] ?? ''
 
+  /** קובץ שלא נקלט נרשם למשק הבית שאליו יובא, ויורד מהרשימה כשהוא נקלט בו */
+  function noteImport(name: string, taken: boolean) {
+    if (!activeId) return
+    const file = { householdId: activeId, name }
+    setMissedFiles((all) => [
+      ...all.filter((f) => f.householdId !== file.householdId || f.name !== name),
+      ...(taken ? [] : [file]),
+    ])
+  }
+
   /**
    * ממזג קובץ חדש לתוך הנתונים הקיימים ומדווח מה בדיוק קרה.
    * הזיהוי נעשה לפי מזהה העסקה, ולכן ייבוא של אותו חודש שוב יזהה
    * רק את מה שהתווסף מאז, וכן יעדכן עסקאות שקיבלו בינתיים סכום או תאריך חיוב סופי.
+   *
+   * ‏null כשהקובץ לא נקלט, כי משק הבית שממנו התחיל הייבוא כבר לא על המסך.
    */
-  function importTransactions(incoming: Transaction[], fileName: string): ImportSummary {
+  function importTransactions(incoming: Transaction[], fileName: string): ImportSummary | null {
     const existing = new Map(stateRef.current.transactions.map((t) => [t.id, t]))
     const summary: ImportSummary = { added: 0, updated: 0, unchanged: 0, alsoSeen: 0, newTotal: 0 }
 
@@ -363,9 +381,8 @@ function AppShell({
       const m = transactionMonth(t)
       return m > max ? m : max
     }, '')
-    if (newest) setMonth(newest)
 
-    setState((prev) => {
+    const taken = setState((prev) => {
       const byId = new Map(prev.transactions.map((t) => [t.id, t]))
       for (const t of incoming) {
         const existing = byId.get(t.id)
@@ -390,6 +407,9 @@ function AppShell({
           : [...prev.importedFiles, fileName],
       }
     })
+    noteImport(fileName, taken)
+    if (!taken) return null
+    if (newest) setMonth(newest)
 
     return summary
   }
@@ -400,7 +420,7 @@ function AppShell({
    * סימון חד-פעמי ושיוך לאדם הם עבודה ידנית של המשתמש, ולכן ייבוא חוזר
    * של אותו קובץ מעדכן את הנתונים מהבנק אך משאיר אותם על כנם.
    */
-  function importMovements(incoming: AccountMovement[], fileName: string): MovementImportSummary {
+  function importMovements(incoming: AccountMovement[], fileName: string): MovementImportSummary | null {
     const existing = new Map(stateRef.current.accountMovements.map((m) => [m.id, m]))
     const summary: MovementImportSummary = { added: 0, unchanged: 0, pending: 0, settlements: 0 }
     for (const m of incoming) {
@@ -410,7 +430,7 @@ function AppShell({
       if (m.kind === 'card_settlement') summary.settlements++
     }
 
-    setState((prev) => {
+    const taken = setState((prev) => {
       const byId = new Map(prev.accountMovements.map((m) => [m.id, m]))
       for (const m of incoming) {
         const was = byId.get(m.id)
@@ -425,7 +445,8 @@ function AppShell({
       }
     })
 
-    return summary
+    noteImport(fileName, taken)
+    return taken ? summary : null
   }
 
   /** מסמן תנועה כחד-פעמית, או מבטל את הסימון */
@@ -875,6 +896,22 @@ function AppShell({
             </button>
           </div>
         )}
+        {households.map(({ id, name }) => {
+          const files = missedFiles.filter((f) => f.householdId === id)
+          return files.length ? (
+            <div key={id} className="notice warn notice-row" role="alert">
+              <span className="grow">
+                {trf('קבצים שלא יובאו ל"{name}": {files}. בזמן שהם נקראו משק הבית שעל המסך התחלף, או שעוד לא סיים להיטען. פתחו את "{name}" וייבאו אותם שוב.', {
+                  name,
+                  files: files.map((f) => f.name).join(', '),
+                })}
+              </span>
+              <button className="link-btn" onClick={() => setMissedFiles((all) => all.filter((f) => f.householdId !== id))}>
+                {tr('הבנתי')}
+              </button>
+            </div>
+          ) : null
+        })}
         {readOnly && activeHousehold && <ReadOnlyNotice name={activeHousehold.name} blockedAt={blockedAt} />}
         {activeHousehold?.role === 'owner' && pendingLocalImport() && households.length > 0 && (
           <div className="notice warn" style={{ marginBottom: 16 }}>
@@ -962,7 +999,12 @@ function AppShell({
               />
             )}
             {tab === 'agents' && activeId && (
+              /*
+               * המפתח מתחיל את המסך מחדש בכל משק בית. בלעדיו היומן המורחב וטיוטות של
+               * התיק והסוכנים נשארו על המסך אחרי מעבר, ושמירה כתבה אותם לבית החדש.
+               */
               <AgentsPanel
+                key={activeId}
                 householdId={activeId}
                 isOwner={activeHousehold?.role === 'owner'}
                 subscribe={subscribeAgentEvents}
@@ -1015,6 +1057,7 @@ function AppShell({
             )}
             {tab === 'import' && (
               <ImportPanel
+                key={activeId} // תוצאות של ייבוא לא מוצגות תחת השם של משק בית אחר
                 state={state}
                 onImport={importTransactions}
                 onImportMovements={importMovements}

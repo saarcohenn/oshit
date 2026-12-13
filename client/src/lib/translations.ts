@@ -443,6 +443,8 @@ export const EN: Record<string, string> = {
   'קורא את הקובץ…': 'Reading the file…',
   'קורא ומנתח את הקובץ…': 'Reading and analysing the file…',
   'תוצאות הייבוא': 'Import results',
+  'קבצים שלא יובאו ל"{name}": {files}. בזמן שהם נקראו משק הבית שעל המסך התחלף, או שעוד לא סיים להיטען. פתחו את "{name}" וייבאו אותם שוב.':
+    'Files not imported into "{name}": {files}. While they were being read, the household on screen changed or hadn’t finished loading. Open "{name}" and import them again.',
   'קובץ הבנק': 'bank file',
   'קובץ כאל': 'CAL file',
   'עסקאות קיימות עודכנו (סכום או תאריך חיוב סופי)':

@@ -7,8 +7,9 @@ import { tr, trf } from '../lib/i18n'
 
 interface Props {
   state: AppState
-  onImport: (transactions: Transaction[], fileName: string) => ImportSummary
-  onImportMovements: (movements: AccountMovement[], fileName: string) => MovementImportSummary
+  /** ‏null כשהקובץ לא נקלט. מי שמחזיר אותו גם מסביר למה */
+  onImport: (transactions: Transaction[], fileName: string) => ImportSummary | null
+  onImportMovements: (movements: AccountMovement[], fileName: string) => MovementImportSummary | null
   onExport: () => void
   onReset: () => void
   onDone: () => void
@@ -81,6 +82,7 @@ export default function ImportPanel({
             const account = parseAccountXlsx(buffer, file.name)
             if (account.movements.length) {
               const movements = onImportMovements(account.movements, file.name)
+              if (!movements) continue
               results.push({
                 fileName: file.name,
                 read: account.movements.length,
@@ -104,6 +106,7 @@ export default function ImportPanel({
             continue
           }
           const summary = onImport(transactions, file.name)
+          if (!summary) continue
           results.push({ fileName: file.name, read: transactions.length, skipped, format, summary })
         } catch (err) {
           results.push({
