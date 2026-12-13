@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'r
 import type { AgentEvent, AppState } from '../types'
 import { api, ConflictError, ForbiddenError, type Household, type HouseholdKind } from './api'
 import { EMPTY_STATE } from './storage'
-import { canApplyLoaded, remoteVersionAction, type LocalWork } from './sync'
+import { canApplyLoaded, focusAction, remoteVersionAction, type LocalWork } from './sync'
 
 const ACTIVE_KEY = 'oshit.activeHousehold'
 const LEGACY_STATE_KEYS = ['oshit.state.v1', 'kaspit.state.v1']
@@ -48,12 +48,19 @@ export function useHouseholdState() {
   const saving = useRef(false)
   /** משק בית שנערך בזמן ששמירה קודמת הייתה בדרך; יישמר כשהיא תחזור */
   const saveQueued = useRef<string | null>(null)
+  /**
+   * השמירה האחרונה נכשלה, והעריכה קיימת רק על המסך הזה. מתאפס כששמירה
+   * מצליחה (כל שמירה שולחת את המצב כולו), או כשטעינה מלאה מחליפה אותו.
+   */
+  const unsaved = useRef(false)
   // הגרסה שעליה נשען המצב הנוכחי, לבקרת מקביליות מול השרת
   const version = useRef(0)
   /** הגרסה הגבוהה ביותר שהשרת הודיע עליה במשק הבית שעל המסך */
   const remoteVersion = useRef(0)
   // שמירה נדחית רק אחרי טעינה מוצלחת, כדי שהמצב הריק ההתחלתי לא ידרוס נתונים
   const loadedFor = useRef<string | null>(null)
+  /** כמה טעינות מלאות עוד בדרך; 0 כש-loadedFor ריק אומר שהטעינה נכשלה */
+  const fullLoads = useRef(0)
   /*
    * מצב שהתקבל מהשרת אינו שינוי של המשתמש, ואסור שיחזור אליו ככתיבה.
    *
@@ -68,6 +75,7 @@ export function useHouseholdState() {
     version: version.current,
     pending: saveTimer.current !== null,
     saving: saving.current,
+    unsaved: unsaved.current,
   })
 
   const loadHousehold = useCallback(async (id: string, silent = false) => {
@@ -76,10 +84,12 @@ export function useHouseholdState() {
       // טעינה מלאה (פתיחה, מעבר בין בתים, התנגשות) מחליפה את המצב כולו:
       // עד שתסתיים אין מה לשמור, ועריכה שעוד ממתינה כבר לא תישלח
       setStatus('loading')
+      fullLoads.current++
       loadedFor.current = null
       if (saveTimer.current) clearTimeout(saveTimer.current)
       saveTimer.current = null
       saveQueued.current = null
+      unsaved.current = false
       remoteVersion.current = 0
       // הודעה על התנגשות שייכת למשק הבית שבו היא קרתה, ולא עוברת איתנו לאחר
       setConflict((c) => (c && c.householdId !== id ? null : c))
@@ -107,6 +117,8 @@ export function useHouseholdState() {
     } catch (err) {
       setStatus('offline')
       setError((err as Error).message)
+    } finally {
+      if (!silent) fullLoads.current--
     }
   }, [])
 
@@ -168,7 +180,10 @@ export function useHouseholdState() {
         .putState(id, stateRef.current, version.current)
         .then((res) => {
           // אם בינתיים עברנו למשק בית אחר, הגרסה הזו אינה שלו
-          if (loadedFor.current === id) version.current = Math.max(version.current, res.version)
+          if (loadedFor.current === id) {
+            version.current = Math.max(version.current, res.version)
+            unsaved.current = false
+          }
           setStatus('ready')
           setError(null)
         })
@@ -195,6 +210,9 @@ export function useHouseholdState() {
             if (loadedFor.current === id) void loadHousehold(id)
             return
           }
+          // העריכה נשארת על המסך: שום טעינה ברקע לא תחליף אותה, והיא תישלח
+          // עם העריכה הבאה או כשחוזרים למסך
+          if (loadedFor.current === id) unsaved.current = true
           setStatus('error')
           setError((err as Error).message)
         })
@@ -311,10 +329,15 @@ export function useHouseholdState() {
       if (document.visibilityState !== 'visible') return
       // גם הרשימה: תפקיד שהשתנה או משק בית שהוסרנו ממנו מתעדכנים כאן
       refreshHouseholds().catch(() => {})
-      // יש עריכה שטרם נשמרה או שמירה שעוד בדרך — לא דורסים אותן. הזרם החי
-      // ישלים את מה שהוחמץ כשהשמירה תחזור
-      if (saveTimer.current || saving.current) return
-      void loadHousehold(activeId, true)
+      if (loadedFor.current !== activeId) {
+        // משק הבית לא נטען, ולכן שום עריכה עליו לא תישמר. אם אין טעינה
+        // בדרך היא נכשלה, ומנסים שוב עכשיו; אחרת היא תביא את המצב בעצמה
+        if (!fullLoads.current) void loadHousehold(activeId)
+        return
+      }
+      const action = focusAction(localWork())
+      if (action === 'save') save(activeId)
+      if (action === 'refresh') void loadHousehold(activeId, true)
     }
     document.addEventListener('visibilitychange', onFocus)
     window.addEventListener('focus', onFocus)
@@ -322,7 +345,7 @@ export function useHouseholdState() {
       document.removeEventListener('visibilitychange', onFocus)
       window.removeEventListener('focus', onFocus)
     }
-  }, [activeId, loadHousehold, refreshHouseholds])
+  }, [activeId, loadHousehold, refreshHouseholds, save])
 
   const switchHousehold = useCallback(
     async (id: string) => {
