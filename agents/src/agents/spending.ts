@@ -15,6 +15,11 @@ export interface SpendingContext {
   budgets: unknown[]
   flagged: unknown[]
   reconciliation: unknown[]
+  /** מה שהמשפחה סיפרה ל-Osh, ומה שהיא החליטה לא לקצץ */
+  context?: unknown[]
+  keep?: unknown[]
+  /** יעדים, הכנסות ושינויים מתוכננים. null כשהבעלים לא שיתף אותם */
+  plan?: unknown
 }
 
 /**
@@ -26,19 +31,26 @@ export function spendingTools(context: () => Promise<SpendingContext>): AgentToo
     {
       name: 'get_spending_summary',
       description:
-        'סכומי הוצאה לפי חודש (עד שישה אחרונים): סך חיובי כרטיס, חד-פעמיים, פירוט לפי קטגוריה עם תקציב, והוצאות והכנסות מהעו"ש. בנוסף, קטגוריות שעברו 90% מהתקציב בחודש האחרון.',
+        'סכומי הוצאה לפי חודש (עד שישה אחרונים): סך חיובי כרטיס, חד-פעמיים, פירוט לפי קטגוריה עם תקציב, והוצאות והכנסות מהעו"ש. partial אומר שהחודש עוד מצטבר או שחסר בו קובץ, ולכן לא משווים אליו. latestMonth הוא החודש המלא האחרון, ו-budgets הן הקטגוריות שעברו בו 90% מהתקציב. context הוא מה שהמשפחה סיפרה: קרא אותו לפני שאתה מתריע. oneTime הוא אירוע ולא הרגל, planned הוא הסכום שתכננו ו-spent מה שיצא עליו עד כה. keep הוא מה שהם החליטו לא לקצץ. plan הוא יעדים, הכנסות ושינויים מתוכננים, או null כשהם לא שותפו.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       label: 'מסכם הוצאות לפי קטגוריה',
       labelEn: 'Summing spending by category',
       run: async () => {
         const c = await context()
-        return { latestMonth: c.latestMonth, months: c.months, budgets: c.budgets }
+        return {
+          latestMonth: c.latestMonth,
+          months: c.months,
+          budgets: c.budgets,
+          context: c.context ?? [],
+          keep: c.keep ?? [],
+          plan: c.plan ?? null,
+        }
       },
     },
     {
       name: 'get_flagged_items',
       description:
-        'פריטים חריגים מהחודשיים האחרונים לפי כללים קבועים: large (גדול פי 3 מהחציון של הקטגוריה ולפחות 1,000 ₪) או new_merchant (בית עסק שלא הופיע קודם, מעל 300 ₪). חיובים שסומנו חד-פעמיים אינם נכללים.',
+        'פריטים חריגים משני החודשים המלאים האחרונים, וממה שכבר מצטבר אחריהם, לפי כללים קבועים: large (גדול פי 3 מהחציון של הקטגוריה ולפחות 1,000 ₪) או new_merchant (בית עסק שלא הופיע קודם, מעל 300 ₪). חיובים שסומנו חד-פעמיים, או ששייכים לאירוע שהמשפחה סיפרה עליו, אינם נכללים.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       label: 'מחפש חיובים חריגים',
       labelEn: 'Looking for unusual charges',

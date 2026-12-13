@@ -23,6 +23,8 @@ export interface HouseholdState {
   plannedChanges: unknown[]
   /** תנועות עובר ושב — ישות נפרדת מעסקאות הכרטיס */
   accountMovements: unknown[]
+  /** מה שהמשתמש סיפר על הכסף שלו, ומה שהוא החליט */
+  contextNotes: unknown[]
 }
 
 type Row = Record<string, any>
@@ -159,7 +161,7 @@ export function readState(householdId: string): HouseholdState {
          AND EXISTS (SELECT 1 FROM categories c WHERE c.household_id = b.household_id AND c.id = b.category)`,
     ),
     merchantRules: q(
-      `SELECT merchant_key AS merchantKey, category, necessity, alias, frequency
+      `SELECT merchant_key AS merchantKey, category, necessity, alias, frequency, store
        FROM merchant_rules WHERE household_id = ?`,
     ).map((r) => ({
       merchantKey: r.merchantKey,
@@ -167,6 +169,7 @@ export function readState(householdId: string): HouseholdState {
       ...(r.necessity ? { necessity: r.necessity } : {}),
       ...(r.alias ? { alias: r.alias } : {}),
       ...(r.frequency ? { frequency: r.frequency } : {}),
+      ...(r.store ? { store: r.store } : {}),
     })),
     importedFiles: q(
       `SELECT file_name AS name FROM imported_files WHERE household_id = ? ORDER BY imported_at ASC`,
@@ -177,7 +180,8 @@ export function readState(householdId: string): HouseholdState {
      * חדשה שנוספה בראש הרשימה קפצה למקום אחר בטעינה הבאה.
      */
     incomes: q(
-      `SELECT id, name, amount, kind, month, from_month AS fromMonth, to_month AS toMonth, owner
+      `SELECT id, name, amount, kind, month, from_month AS fromMonth, to_month AS toMonth, owner,
+              bank_key AS bankKey
        FROM incomes WHERE household_id = ? ORDER BY rowid`,
     ).map((i) => ({
       id: i.id,
@@ -188,6 +192,7 @@ export function readState(householdId: string): HouseholdState {
       ...(i.fromMonth ? { fromMonth: i.fromMonth } : {}),
       ...(i.toMonth ? { toMonth: i.toMonth } : {}),
       ...(i.owner ? { owner: i.owner } : {}),
+      ...(i.bankKey ? { bankKey: i.bankKey } : {}),
     })),
     goals: q(
       `SELECT id, name, emoji, target_amount AS targetAmount, paid_manual AS paidManual,
@@ -217,6 +222,23 @@ export function readState(householdId: string): HouseholdState {
       futureMonthly: c.futureMonthly,
       fromMonth: c.fromMonth,
       ...(c.note ? { note: c.note } : {}),
+    })),
+    contextNotes: q(
+      `SELECT id, text, effect, from_month AS fromMonth, to_month AS toMonth, amount, category,
+              merchant_key AS merchantKey, ref, source, created_at AS createdAt
+       FROM context_notes WHERE household_id = ? ORDER BY rowid`,
+    ).map((n) => ({
+      id: n.id,
+      text: n.text,
+      effect: n.effect,
+      source: n.source,
+      createdAt: n.createdAt,
+      ...(n.fromMonth ? { fromMonth: n.fromMonth } : {}),
+      ...(n.toMonth ? { toMonth: n.toMonth } : {}),
+      ...(n.amount != null ? { amount: n.amount } : {}),
+      ...(n.category ? { category: n.category } : {}),
+      ...(n.merchantKey ? { merchantKey: n.merchantKey } : {}),
+      ...(n.ref ? { ref: n.ref } : {}),
     })),
   }
 }
@@ -378,8 +400,8 @@ export const writeState = db.transaction((
   if (state.merchantRules) {
     del('merchant_rules')
     const ins = db.prepare(`
-      INSERT INTO merchant_rules (household_id, merchant_key, category, necessity, alias, frequency)
-      VALUES (?, ?, ?, ?, ?, ?)`)
+      INSERT INTO merchant_rules (household_id, merchant_key, category, necessity, alias, frequency, store)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`)
     for (const r of state.merchantRules as Row[])
       ins.run(
         householdId,
@@ -388,6 +410,7 @@ export const writeState = db.transaction((
         nullIfEmpty(r.necessity),
         nullIfEmpty(r.alias),
         nullIfEmpty(r.frequency),
+        nullIfEmpty(r.store),
       )
   }
 
@@ -402,8 +425,8 @@ export const writeState = db.transaction((
   if (state.incomes) {
     del('incomes')
     const ins = db.prepare(`
-      INSERT INTO incomes (id, household_id, name, amount, kind, month, from_month, to_month, owner)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO incomes (id, household_id, name, amount, kind, month, from_month, to_month, owner, bank_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     for (const i of state.incomes as Row[])
       ins.run(
         i.id,
@@ -416,6 +439,7 @@ export const writeState = db.transaction((
         nullIfEmpty(i.fromMonth),
         nullIfEmpty(i.toMonth),
         nullIfEmpty(i.owner),
+        nullIfEmpty(i.bankKey),
       )
   }
 
@@ -440,6 +464,30 @@ export const writeState = db.transaction((
       VALUES (?, ?, ?, ?, ?, ?, ?)`)
     for (const c of state.plannedChanges as Row[])
       ins.run(c.id, householdId, c.name, c.currentMonthly ?? 0, c.futureMonthly ?? 0, c.fromMonth, nullIfEmpty(c.note))
+  }
+
+  // לקוח מגרסה קודמת לא מכיר את השדה ולא שולח אותו — ואז מה ששמור נשאר
+  if (state.contextNotes) {
+    del('context_notes')
+    const ins = db.prepare(`
+      INSERT INTO context_notes (id, household_id, text, effect, from_month, to_month, amount,
+        category, merchant_key, ref, source, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    for (const n of state.contextNotes as Row[])
+      ins.run(
+        n.id,
+        householdId,
+        n.text ?? '',
+        n.effect ?? 'info',
+        nullIfEmpty(n.fromMonth),
+        nullIfEmpty(n.toMonth),
+        n.amount ?? null,
+        nullIfEmpty(n.category),
+        nullIfEmpty(n.merchantKey),
+        nullIfEmpty(n.ref),
+        n.source ?? 'manual',
+        n.createdAt ?? '',
+      )
   }
 
   db.prepare('UPDATE households SET version = version + 1 WHERE id = ?').run(householdId)

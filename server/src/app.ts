@@ -27,8 +27,10 @@ import {
   startDemo,
   type AgentId,
 } from './agents.js'
+import { askOsh, cancelTurn, clearChat, oshServiceRouter, oshSnapshot, resolveProposal } from './osh.js'
 import {
   TOOL_CATALOG,
+  setSharesPlan,
   agentDefVersions,
   agentMemoryVersions,
   allAgentMemory,
@@ -573,6 +575,7 @@ households.post('/:id/import', member('owner'), (req, res) => {
 /* ---------------- סוכנים ---------------- */
 
 /** נתיבים לשירות הסוכנים בלבד — טוקן, לא עוגיית משתמש */
+app.use('/api/agents/osh', oshServiceRouter())
 app.use('/api/agents', agentServiceRouter())
 
 /**
@@ -746,6 +749,49 @@ households.post('/:id/agents/:agent/run', member('owner'), (req, res) => {
   // 503 ולא 409, ששמור במשקי בית להתנגשות גרסאות
   if (!result.ok) return res.status(503).json({ error: 'שירות הסוכנים לא מוגדר בשרת הזה' })
   res.status(202).json(result)
+})
+
+/* ---------------- השיחה עם Osh ---------------- */
+
+households.get('/:id/osh', member(), (req, res) => {
+  res.json(oshSnapshot(pathParam(req.params.id)))
+})
+
+/** הודעה חדשה, או בקשה להצעות חיסכון. לבעלים בלבד: כל תשובה עולה כסף */
+households.post('/:id/osh/turns', member('owner'), (req, res) => {
+  const result = askOsh(pathParam(req.params.id), req.user!.id, {
+    kind: req.body?.kind === 'savings' ? 'savings' : 'chat',
+    text: String(req.body?.text ?? ''),
+    lang: req.body?.lang === 'en' ? 'en' : 'he',
+  })
+  if (!result.ok) return res.status(result.status).json({ error: result.error })
+  res.status(202).json(result.turn)
+})
+
+households.delete('/:id/osh/turns', member('owner'), (req, res) => {
+  clearChat(pathParam(req.params.id))
+  res.status(204).end()
+})
+
+households.delete('/:id/osh/turns/:turn', member('owner'), (req, res) => {
+  if (!cancelTurn(pathParam(req.params.id), pathParam(req.params.turn))) {
+    return res.status(400).json({ error: 'ההודעה כבר נשלחה' })
+  }
+  res.status(204).end()
+})
+
+/** ההצעה אושרה או נדחתה. העריכה עצמה נשמרת במצב, ולכן ההרשאה היא של עריכה */
+households.put('/:id/osh/turns/:turn/proposals/:index', member('editor'), (req, res) => {
+  const ok = resolveProposal(pathParam(req.params.id), pathParam(req.params.turn), Number(req.params.index), req.body?.status)
+  if (!ok) return res.status(404).json({ error: 'ההצעה לא נמצאה' })
+  res.status(204).end()
+})
+
+/** שיתוף היעדים, ההכנסות והשינויים המתוכננים עם Osh והסוכנים. כבוי עד שהבעלים מדליק */
+households.put('/:id/osh/share', member('owner'), (req, res) => {
+  const id = pathParam(req.params.id)
+  setSharesPlan(id, req.body?.plan === true)
+  res.json(oshSnapshot(id))
 })
 
 /* ---------------- הגשת הלקוח ---------------- */

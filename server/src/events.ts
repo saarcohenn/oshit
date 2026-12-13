@@ -58,9 +58,18 @@ export function broadcastVersion(householdId: string, version: number, originCli
  * שלחץ "הרץ עכשיו" הוא בדיוק זה שרוצה לראות את הדמות זזה.
  */
 export function broadcastAgent(householdId: string, event: unknown) {
+  broadcast(householdId, 'agent', event)
+}
+
+/** תור בשיחה עם Osh שנוסף, נאסף או נענה — לכל המכשירים של משק הבית */
+export function broadcastOsh(householdId: string, turn: unknown) {
+  broadcast(householdId, 'osh', turn)
+}
+
+function broadcast(householdId: string, name: 'agent' | 'osh', data: unknown) {
   const room = rooms.get(householdId)
   if (!room) return
-  const payload = `event: agent\ndata: ${JSON.stringify(event)}\n\n`
+  const payload = `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
   for (const client of room) {
     try {
       client.res.write(payload)

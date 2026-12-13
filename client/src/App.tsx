@@ -4,6 +4,7 @@ import type {
   Budget,
   Category,
   CategoryId,
+  ContextNote,
   Frequency,
   MerchantRule,
   Transaction,
@@ -16,23 +17,42 @@ import { exportState } from './lib/storage'
 import { useHouseholdState } from './lib/useHouseholdState'
 import type { SyncStatus } from './lib/sync'
 import { CategoryProvider } from './lib/categoryContext'
-import { setCycleStartDay } from './lib/cycle'
+import { cycleMonth, setCycleStartDay } from './lib/cycle'
+import { splitEvents } from './lib/contextNotes'
+import { directExpenses, readIncome } from './lib/income'
+import type { MerchantFilter } from './lib/merchants'
+import {
+  answerSame,
+  applyPayees,
+  classifiedStores,
+  groupPayees,
+  joinStores,
+  notesOnPayees,
+  splitNames,
+  withStoreRule,
+  type Payee,
+} from './lib/payee'
+import { findMaybeRecurring, findRecurring, type Recurring } from './lib/recurring'
 import { addMonths } from './lib/plan'
 import { api, type AuthUser, type InviteInfo } from './lib/api'
-import { availableMonths, summarize, transactionMonth } from './lib/analytics'
+import { availableMonths, summarize } from './lib/analytics'
 import { budgetsForCategories } from './lib/budgets'
 import { reassignTransactions, withCategories } from './lib/categories'
+import { defaultMonth, todayIso } from './lib/coverage'
 import { monthLabel } from './lib/format'
 import { applyTheme, loadTheme, type Theme } from './lib/theme'
 import { tr, trf, useLang } from './lib/i18n'
 import ImportPanel from './components/ImportPanel'
 import MovementsPanel from './components/MovementsPanel'
 import AgentsPanel from './components/AgentsPanel'
+import OshPanel from './components/OshPanel'
+import NoteModal, { type NoteDraft } from './components/NoteModal'
+import type { NoteTools } from './components/ContextNotes'
+import type { StoreTools } from './components/StoreNames'
 import Dashboard from './components/Dashboard'
 import TransactionsTable from './components/TransactionsTable'
 import MerchantsPanel from './components/MerchantsPanel'
 import BudgetsPanel from './components/BudgetsPanel'
-import RecurringPanel from './components/RecurringPanel'
 import SavingsPanel from './components/SavingsPanel'
 import PlanPanel from './components/PlanPanel'
 import AppDrawer from './components/AppDrawer'
@@ -53,11 +73,10 @@ import {
   IconMoon,
   IconSearch,
   IconSun,
-  IconRecurring,
   IconSavings,
   IconTransactions,
-  IconHome,
   IconAgents,
+  IconChat,
 } from './components/Icons'
 import CategoriesPanel from './components/CategoriesPanel'
 
@@ -65,10 +84,9 @@ type Tab =
   | 'dashboard'
   | 'plan'
   | 'budgets'
-  | 'recurring'
   | 'savings'
   | 'transactions'
-  | 'movements'
+  | 'osh'
   | 'agents'
   | 'merchants'
   | 'categories'
@@ -78,17 +96,16 @@ type TabDef = SidebarTab<Tab>
 
 /**
  * הניווט מחולק לשתי קבוצות: מסכים שמסתכלים בהם יום-יום, ומסכים שמסדרים בהם
- * את הנתונים ומגיעים אליהם לעיתים רחוקות. תשע לשוניות ברצף אחד נקראות כערימה,
+ * את הנתונים ומגיעים אליהם לעיתים רחוקות. כל הלשוניות ברצף אחד נקראות כערימה,
  * וההפרדה נותנת להן היררכיה בלי להסתיר כלום מאחורי תפריט.
  */
 const VIEW_TABS: TabDef[] = [
   { id: 'dashboard', label: 'סקירה', Icon: IconOverview },
   { id: 'plan', label: 'הכנסות ויעדים', Icon: IconGoals },
   { id: 'budgets', label: 'תקציבים', Icon: IconBudget },
-  { id: 'recurring', label: 'חיובים קבועים', Icon: IconRecurring },
   { id: 'savings', label: 'איפה לחסוך', Icon: IconSavings },
   { id: 'transactions', label: 'עסקאות', Icon: IconTransactions },
-  { id: 'movements', label: 'עובר ושב', Icon: IconHome },
+  { id: 'osh', label: 'שיחה עם Osh', Icon: IconChat },
   { id: 'agents', label: 'סוכנים', Icon: IconAgents },
 ]
 
@@ -222,6 +239,7 @@ function AppShell({
     pendingLocalImport,
     consumeLocalImport,
     subscribeAgentEvents,
+    subscribeOsh,
     reload,
   } = useHouseholdState()
 
@@ -230,6 +248,10 @@ function AppShell({
   const [theme, setTheme] = useState<Theme>(() => loadTheme())
   /** יעד שנבחר במסך התכנון — מסנן את מסך העסקאות */
   const [goalFilter, setGoalFilter] = useState<string | null>(null)
+  /** מסך העסקאות מציג את הכרטיסים או את חשבון הבנק */
+  const [ledger, setLedger] = useState<'cards' | 'bank'>('cards')
+  /** הסינון של מסך בתי העסק. נשמר כאן כי "חיובים קבועים" פותח אותו על מה שמחכה לתשובה */
+  const [storeFilter, setStoreFilter] = useState<MerchantFilter>('all')
   const [drawerOpen, setDrawerOpen] = useState(false)
   /** החיפוש בכותרת — מוביל למסך העסקאות ומסנן אותו */
   const [query, setQuery] = useState('')
@@ -243,6 +265,12 @@ function AppShell({
    * בלעדיה הייבוא היה נראה שלם.
    */
   const [missedFiles, setMissedFiles] = useState<Array<{ householdId: string; name: string }>>([])
+  /** החלון שמספרים בו מה קרה. שייך למשק הבית שבו נפתח, ונסגר כשעוברים לאחר */
+  const [noteModal, setNoteModal] = useState<{ householdId: string; draft: NoteDraft; onSaved?: () => void } | null>(null)
+  /** הודעות ל-Osh שהתחילו לכתוב ועוד לא נשלחו, לפי משק בית */
+  const oshDrafts = useRef<Record<string, string>>({})
+  /** הפתיחה ש"לדבר על זה" כתב. כל עוד לא הוסיפו לה כלום, ההצעה הבאה מחליפה אותה */
+  const oshOpening = useRef('')
 
   function openSettings(section: SettingsSection) {
     setSettingsSection(section)
@@ -265,30 +293,41 @@ function AppShell({
   const stateRef = useRef(state)
   stateRef.current = state
 
+  /*
+   * מוחל לפני כל חישוב, כאן ובילדים, כדי שכולם יראו את אותו גבול מחזור. כל חישוב
+   * שנשען על חודשים מקבל את cycleDay בתלויות שלו: הוא לא היה רץ מחדש כשהיום משתנה.
+   */
+  const cycleDay = state.settings?.cycleStartDay ?? 1
+  setCycleStartDay(cycleDay)
 
-  /** העסקאות אחרי החלת הדריסות הידניות ברמת בית עסק */
-  const transactions = useMemo<Transaction[]>(() => {
-    if (!state.merchantRules.length) return state.transactions
-    const rules = new Map(state.merchantRules.map((r) => [r.merchantKey, r]))
-    return state.transactions.map((t) => {
-      const rule = rules.get(t.merchantKey)
-      if (!rule) return t
-      return {
-        ...t,
-        category: rule.category ?? t.category,
-        necessity: rule.necessity ?? t.necessity,
-        merchant: rule.alias || t.merchant,
-        bankName: rule.alias ? t.merchant : undefined,
-      }
-    })
-  }, [state.transactions, state.merchantRules])
+  /** בתי העסק: כל השמות שאותו גוף מגיע בהם, וההגדרות שלכם לכולם יחד */
+  const payees = useMemo(
+    () => groupPayees(state.transactions, state.merchantRules),
+    [state.transactions, state.merchantRules],
+  )
+  /** העסקאות כפי שכל המסכים רואים אותן: מפתח, שם והגדרות של בית העסק כולו */
+  const transactions = useMemo(() => applyPayees(state.transactions, payees), [state.transactions, payees])
+  const contextNotes = useMemo(() => notesOnPayees(state.contextNotes, payees), [state.contextNotes, payees])
 
   /** תדירות החיוב לכל בית עסק, במפה נוחה לחיפוש */
   const frequencies = useMemo(() => {
     const map: Record<string, Frequency> = {}
-    for (const r of state.merchantRules) if (r.frequency) map[r.merchantKey] = r.frequency
+    for (const { key, rule } of payees.values()) if (rule.frequency) map[key] = rule.frequency
     return map
-  }, [state.merchantRules])
+  }, [payees])
+
+  /**
+   * מה שזוהה לבד כחיוב קבוע. הטבלאות מציגות אותו במקום "חודשי" לכולם, ורק על
+   * השגרה: קנייה שסומנה כחד-פעמית לא הופכת בית עסק לקבוע.
+   */
+  const { recurring, maybe, detected } = useMemo(() => {
+    const { everyday } = splitEvents(transactions, contextNotes)
+    const recurring = findRecurring(everyday, frequencies)
+    const maybe = findMaybeRecurring(everyday, recurring, frequencies)
+    const detected: Record<string, Recurring> = {}
+    for (const r of recurring) if (!r.ended) detected[r.merchantKey] = r
+    return { recurring, maybe, detected }
+  }, [transactions, contextNotes, frequencies, cycleDay])
 
   /*
    * בני הבית שאפשר לשייך אליהם תנועה.
@@ -309,26 +348,32 @@ function AppShell({
     [state.incomes, state.accountMovements],
   )
 
-  const dataMonths = useMemo(() => availableMonths(transactions), [transactions])
+  const dataMonths = useMemo(() => availableMonths(transactions), [transactions, cycleDay])
 
   /*
    * בורר החודשים מציג רצף מלא ולא רק חודשים שיש בהם נתונים.
    *
    * קודם אפשר היה לבחור אך ורק חודש שכבר יובא, ולכן לא הייתה דרך לפתוח
    * חודש חדש — להזין בו הכנסה או להסתכל עליו לפני שהגיע קובץ. חודש ריק
-   * הוא מצב לגיטימי, והרשימה נמשכת עד החודש הנוכחי גם אם טרם יובא.
+   * הוא מצב לגיטימי, והרשימה נמשכת עד החודש הנוכחי גם אם טרם יובא. חודש שיש עליו
+   * רק עו"ש נכלל גם הוא: ההכנסות שלו כבר ידועות.
    */
   const months = useMemo(() => {
-    const thisMonth = new Date().toISOString().slice(0, 7)
-    if (!dataMonths.length) return [thisMonth]
-    const first = dataMonths[dataMonths.length - 1]
-    const last = dataMonths[0] > thisMonth ? dataMonths[0] : thisMonth
+    const thisMonth = todayIso().slice(0, 7)
+    const bankMonths = state.accountMovements.filter((m) => !m.pending).map((m) => cycleMonth(m.date))
+    const known = [...dataMonths, ...bankMonths, thisMonth].filter((m) => /^\d{4}-\d{2}$/.test(m)).sort()
     const list: string[] = []
-    for (let m = first; m <= last; m = addMonths(m, 1)) list.push(m)
+    for (let m = known[0]; m <= known[known.length - 1]; m = addMonths(m, 1)) list.push(m)
     return list.reverse()
-  }, [dataMonths])
+  }, [dataMonths, state.accountMovements, cycleDay])
 
-  const activeMonth = month && months.includes(month) ? month : months[0] ?? ''
+  /*
+   * נפתחים על החודש האחרון שיש עליו תמונה מלאה, ולא על האחרון שיש בו משהו.
+   * קובץ שיובא היום כבר מכיל קניות שיחויבו בחודש הבא, והמסך היה נפתח על חודש
+   * עתידי עם 15 עסקאות.
+   */
+  const openingMonth = useMemo(() => defaultMonth(transactions), [transactions, cycleDay])
+  const activeMonth = [month, openingMonth].find((m) => m && months.includes(m)) ?? months[0] ?? ''
 
   /** קובץ שלא נקלט נרשם למשק הבית שאליו יובא, ויורד מהרשימה כשהוא נקלט בו */
   function noteImport(name: string, taken: boolean) {
@@ -371,23 +416,21 @@ function AppShell({
     }
 
     /*
-     * קופצים לחודש החדש ביותר שהקובץ הביא.
+     * קופצים לחודש העדכני שהקובץ הביא.
      *
      * החודש הנבחר נשמר ב-state, ולכן ייבוא של ספטמבר בזמן שאוגוסט פתוח
      * השאיר את המסך על אוגוסט — הנתונים אכן נכנסו, אבל נראה כאילו הייבוא
      * לא עשה כלום. זה בדיוק מה שנראה כמו "הקובץ לא נקלט".
      */
-    const newest = incoming.reduce((max, t) => {
-      const m = transactionMonth(t)
-      return m > max ? m : max
-    }, '')
+    const newest = defaultMonth(incoming)
 
     const taken = setState((prev) => {
       const byId = new Map(prev.transactions.map((t) => [t.id, t]))
       for (const t of incoming) {
         const existing = byId.get(t.id)
         // עסקה שכבר קיימת אינה נדרסת: המקורות נצברים, והשם הארוך יותר מנצח
-        // (הבנק מקצר ל-14 תווים, ולכן מקור אחר כמעט תמיד מדויק יותר)
+        // (הבנק מקצר ל-14 תווים, ולכן מקור אחר כמעט תמיד מדויק יותר).
+        // סימון חד-פעמי ושיוך לאדם נעשו ביד, ולא קיימים באף קובץ
         byId.set(
           t.id,
           existing
@@ -395,6 +438,8 @@ function AppShell({
                 ...t,
                 merchant: betterMerchantName(existing.merchant, t.merchant),
                 sightings: mergeSightings(existing.sightings, t.sightings),
+                oneOff: existing.oneOff,
+                person: existing.person,
               }
             : t,
         )
@@ -449,6 +494,27 @@ function AppShell({
     return taken ? summary : null
   }
 
+  /** מסמן קנייה כחד-פעמית, או מבטל את הסימון. היא נשארת בחודש שלה ויוצאת מהממוצעים */
+  function setTransactionOneOff(id: string, oneOff: boolean) {
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) => (t.id === id ? { ...t, oneOff: oneOff || undefined } : t)),
+    }))
+  }
+
+  function saveNote(note: ContextNote): boolean {
+    return setState((prev) => ({
+      ...prev,
+      contextNotes: prev.contextNotes.some((n) => n.id === note.id)
+        ? prev.contextNotes.map((n) => (n.id === note.id ? note : n))
+        : [...prev.contextNotes, note],
+    }))
+  }
+
+  function deleteNote(id: string) {
+    setState((prev) => ({ ...prev, contextNotes: prev.contextNotes.filter((n) => n.id !== id) }))
+  }
+
   /** מסמן תנועה כחד-פעמית, או מבטל את הסימון */
   function setMovementOneOff(id: string, oneOff: boolean) {
     setState((prev) => ({
@@ -472,7 +538,7 @@ function AppShell({
    * תשלומים כאלה מקבלים מזהה משלהם ואינם מתנגשים במזהים שנגזרים מקובץ הבנק,
    * ולכן ייבוא עתידי לא ידרוס אותם ולא ייצור עותק שני.
    */
-  function saveManualPayment(draft: ManualPaymentDraft, frequency: Frequency) {
+  function saveManualPayment(draft: ManualPaymentDraft, frequency: Frequency | undefined) {
     const merchantKey = normalizeMerchant(draft.merchant)
     setState((prev) => {
       const id = draft.id ?? `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
@@ -502,11 +568,8 @@ function AppShell({
           : [...prev.transactions, tx]
 
       // התדירות נשמרת ברמת בית העסק כדי שתחול גם על החיובים הבאים שלו
-      const existingRule = prev.merchantRules.find((r) => r.merchantKey === merchantKey)
-      const rule: MerchantRule = { ...(existingRule ?? { merchantKey }), frequency }
-      const merchantRules = existingRule
-        ? prev.merchantRules.map((r) => (r.merchantKey === merchantKey ? rule : r))
-        : [...prev.merchantRules, rule]
+      const payees = groupPayees(transactions, prev.merchantRules)
+      const merchantRules = withStoreRule(prev.merchantRules, payees, merchantKey, { frequency })
 
       const annotations = { ...prev.annotations }
       if (draft.note) annotations[id] = { ...(annotations[id] ?? {}), note: draft.note }
@@ -537,17 +600,16 @@ function AppShell({
     })
   }
 
+  /** שינוי בבתי העסק, לפי מה שהם ברגע הכתיבה */
+  function changeStores(change: (rules: MerchantRule[], payees: Map<string, Payee>) => MerchantRule[]) {
+    setState((prev) => ({
+      ...prev,
+      merchantRules: change(prev.merchantRules, groupPayees(prev.transactions, prev.merchantRules)),
+    }))
+  }
+
   function setMerchantRule(merchantKey: string, patch: Partial<Omit<MerchantRule, 'merchantKey'>>) {
-    setState((prev) => {
-      const existing = prev.merchantRules.find((r) => r.merchantKey === merchantKey)
-      const next: MerchantRule = { ...(existing ?? { merchantKey }), ...patch }
-      return {
-        ...prev,
-        merchantRules: existing
-          ? prev.merchantRules.map((r) => (r.merchantKey === merchantKey ? next : r))
-          : [...prev.merchantRules, next],
-      }
-    })
+    changeStores((rules, payees) => withStoreRule(rules, payees, merchantKey, patch))
   }
 
   function setBudget(category: CategoryId, limit: number) {
@@ -573,6 +635,7 @@ function AppShell({
       goals: [],
       plannedChanges: [],
       accountMovements: [],
+      contextNotes: [],
     }))
     setTab('import')
   }
@@ -612,14 +675,11 @@ function AppShell({
     await refreshHouseholds()
   }
 
-  /* מוחל לפני שהילדים מרונדרים, כדי שכל חישובי הניתוח יראו את אותו גבול מחזור */
-  setCycleStartDay(state.settings?.cycleStartDay ?? 1)
-
   /*
    * יש נתונים גם כשיובא רק קובץ עובר ושב.
    *
    * המסך הריק חוסם את כל הלשוניות, ולכן בדיקה על עסקאות בלבד הייתה
-   * מסתירה את מסך העו"ש בדיוק אחרי ייבוא שהצליח.
+   * מסתירה את ההכנסות ואת חשבון הבנק בדיוק אחרי ייבוא שהצליח.
    */
   const hasData = transactions.length > 0 || state.accountMovements.length > 0
 
@@ -627,7 +687,17 @@ function AppShell({
    * מספרים קטנים בסרגל: חריגות תקציב באדום — זה מה שדורש תשומת לב —
    * ומספר העסקאות בחודש בשקט, כהקשר.
    */
-  const monthSummary = useMemo(() => summarize(transactions, activeMonth), [transactions, activeMonth])
+  const monthSummary = useMemo(() => summarize(transactions, activeMonth), [transactions, activeMonth, cycleDay])
+
+  /* ההכנסות כפי שהן בקובץ העו"ש, ומה שיצא מהחשבון בלי לעבור בכרטיס */
+  const income = useMemo(
+    () => readIncome(state.incomes, state.accountMovements, state.contextNotes),
+    [state.incomes, state.accountMovements, state.contextNotes, cycleDay],
+  )
+  const direct = useMemo(
+    () => directExpenses(state.accountMovements, transactions),
+    [state.accountMovements, transactions, cycleDay],
+  )
   const budgetOverruns = budgetsForCategories(state.budgets, state.categories).filter((b) => {
     const spent = monthSummary.byCategory.find((c) => c.category === b.category)?.total ?? 0
     return spent > b.limit
@@ -689,6 +759,44 @@ function AppShell({
     )
   }
 
+  const stores: StoreTools = {
+    payees,
+    readOnly,
+    onSplit: (merchantKey, names) =>
+      changeStores((rules, payees) => {
+        const payee = payees.get(merchantKey)
+        return payee ? splitNames(rules, payee, names) : rules
+      }),
+    onJoin: (into, merchantKey) =>
+      changeStores((rules, payees) => {
+        const [a, b] = [payees.get(into), payees.get(merchantKey)]
+        return a && b && a !== b ? joinStores(rules, a, b) : rules
+      }),
+    onAnswer: (a, b, same) => changeStores((rules) => answerSame(rules, a, b, same)),
+  }
+
+  const notes: NoteTools = {
+    notes: contextNotes,
+    transactions,
+    readOnly,
+    onOpen: (draft, onSaved) => activeId && setNoteModal({ householdId: activeId, draft, onSaved }),
+    onSave: saveNote,
+    onDelete: deleteNote,
+  }
+
+  const ledgerSwitch = (
+    <div className="control-row">
+      <div className="seg" role="group" aria-label={tr('מה להציג')}>
+        <button className={ledger === 'cards' ? 'on' : ''} aria-pressed={ledger === 'cards'} onClick={() => setLedger('cards')}>
+          {tr('כרטיסים ותשלומים')}
+        </button>
+        <button className={ledger === 'bank' ? 'on' : ''} aria-pressed={ledger === 'bank'} onClick={() => setLedger('bank')}>
+          {tr('חשבון הבנק')}
+        </button>
+      </div>
+    </div>
+  )
+
   const dialogs = (
     <>
       {dialog === 'new' && (
@@ -745,6 +853,17 @@ function AppShell({
   return (
     <CategoryProvider categories={state.categories}>
     {dialogs}
+    {noteModal && noteModal.householdId === activeId && (
+      <NoteModal
+        draft={noteModal.draft}
+        transactions={transactions}
+        onClose={() => setNoteModal(null)}
+        onSave={(note) => {
+          if (saveNote(note)) noteModal.onSaved?.()
+          setNoteModal(null)
+        }}
+      />
+    )}
     <AppDrawer
       open={drawerOpen}
       onClose={() => setDrawerOpen(false)}
@@ -801,14 +920,14 @@ function AppShell({
 
         {hasData && months.length > 0 && (
           <div className="month-stepper">
-            {/* ב-RTL הזמן זורם שמאלה: החץ הימני הוא אחורה, השמאלי קדימה */}
+            {/* הראשון הוא אחורה והשני קדימה, והדפדפן הופך את התווים האלה בעצמו בעברית */}
             <button
               className="month-step"
               onClick={() => setMonth(months[monthIndex + 1])}
               disabled={monthIndex >= months.length - 1}
               aria-label={tr('חודש קודם')}
             >
-              <span aria-hidden>›</span>
+              <span aria-hidden>‹</span>
             </button>
             <label className="month-label">
               <span>{monthLabel(activeMonth)}</span>
@@ -830,7 +949,7 @@ function AppShell({
               disabled={monthIndex <= 0}
               aria-label={tr('חודש הבא')}
             >
-              <span aria-hidden>‹</span>
+              <span aria-hidden>›</span>
             </button>
           </div>
         )}
@@ -845,7 +964,11 @@ function AppShell({
               aria-label={tr('חיפוש')}
               onChange={(e) => {
                 setQuery(e.target.value)
-                if (e.target.value && tab !== 'transactions') setTab('transactions')
+                // ממסך אחר מחפשים בית עסק, ולכן נפתחים על הכרטיסים. במסך עצמו החיפוש נשאר במקומו
+                if (e.target.value && tab !== 'transactions') {
+                  setLedger('cards')
+                  setTab('transactions')
+                }
               }}
             />
           </label>
@@ -878,7 +1001,7 @@ function AppShell({
         </div>
       </header>
 
-      <main className="main">
+      <main className={`main ${tab === 'transactions' ? 'wide' : ''}`}>
         {/* מפתח לכל התנגשות: הודעה שמופיעה מחדש מהבהבת ומוקראת שוב */}
         {conflicts.map(({ householdId, at }) => (
           <ConflictNotice
@@ -935,7 +1058,7 @@ function AppShell({
               </button>
             </div>
           </div>
-        ) : !hasData && tab !== 'import' && tab !== 'agents' ? (
+        ) : !hasData && !['import', 'agents', 'osh'].includes(tab) ? (
           <div className="empty">
             <h2>{tr('עוד אין נתונים')}</h2>
             {readOnly ? (
@@ -955,7 +1078,9 @@ function AppShell({
               <Dashboard
                 transactions={transactions}
                 month={activeMonth}
-                incomes={state.incomes}
+                income={income}
+                direct={direct}
+                notes={notes}
                 goals={state.goals}
                 annotations={state.annotations}
                 onGoToPlan={() => setTab('plan')}
@@ -966,21 +1091,38 @@ function AppShell({
                 transactions={transactions}
                 month={activeMonth}
                 budgets={state.budgets}
+                notes={notes}
                 onSetBudget={setBudget}
               />
             )}
-            {tab === 'recurring' && (
-              <RecurringPanel
-                transactions={transactions}
-                frequencies={frequencies}
-                onSetMerchantRule={setMerchantRule}
-              />
-            )}
-            {tab === 'savings' && (
+            {tab === 'savings' && activeId && (
               <SavingsPanel
+                key={activeId}
+                householdId={activeId}
+                isOwner={activeHousehold?.role === 'owner'}
+                state={state}
                 transactions={transactions}
-                month={activeMonth}
                 frequencies={frequencies}
+                notes={notes}
+                stores={stores}
+                subscribe={subscribeOsh}
+                onSetMerchantRule={setMerchantRule}
+                onSetOneOff={setTransactionOneOff}
+                onSetBudget={setBudget}
+                maybe={maybe}
+                onShowStores={(filter) => {
+                  setStoreFilter(filter)
+                  setTab('merchants')
+                }}
+                onAskOsh={(text) => {
+                  // הודעה שהתחילו לכתוב לא נמחקת בגלל לחיצה כאן
+                  const draft = (oshDrafts.current[activeId] ?? '').trimEnd()
+                  const started = draft && draft !== oshOpening.current.trimEnd()
+                  if (!started) oshDrafts.current[activeId] = text
+                  else if (!draft.includes(text.trimEnd())) oshDrafts.current[activeId] = `${draft}\n\n${text}`
+                  oshOpening.current = text
+                  setTab('osh')
+                }}
               />
             )}
             {tab === 'plan' && (
@@ -988,14 +1130,33 @@ function AppShell({
                 state={state}
                 transactions={transactions}
                 month={activeMonth}
+                book={income}
+                direct={direct}
+                notes={notes}
+                onImport={() => setTab('import')}
                 onSetIncomes={(incomes) => setState((p) => ({ ...p, incomes }))}
                 onSetGoals={(goals) => setState((p) => ({ ...p, goals }))}
                 onSetChanges={(plannedChanges) => setState((p) => ({ ...p, plannedChanges }))}
                 onSetSettings={(settings) => setState((p) => ({ ...p, settings }))}
                 onShowGoalExpenses={(goalId) => {
                   setGoalFilter(goalId)
+                  setLedger('cards')
                   setTab('transactions')
                 }}
+              />
+            )}
+            {tab === 'osh' && activeId && (
+              <OshPanel
+                key={activeId}
+                householdId={activeId}
+                householdName={activeHousehold?.name ?? ''}
+                isOwner={activeHousehold?.role === 'owner'}
+                state={state}
+                transactions={transactions}
+                notes={notes}
+                drafts={oshDrafts}
+                subscribe={subscribeOsh}
+                onApply={setState}
               />
             )}
             {tab === 'agents' && activeId && (
@@ -1010,27 +1171,39 @@ function AppShell({
                 subscribe={subscribeAgentEvents}
               />
             )}
-            {tab === 'movements' && (
+            {tab === 'transactions' && ledger === 'bank' && (
               <MovementsPanel
+                switcher={ledgerSwitch}
                 movements={state.accountMovements}
+                transactions={transactions}
+                month={activeMonth}
+                query={query}
+                onQueryChange={setQuery}
+                income={income}
                 people={people}
                 onSetOneOff={setMovementOneOff}
                 onSetPerson={setMovementPerson}
+                onImport={() => setTab('import')}
+                onShowIncome={() => setTab('plan')}
               />
             )}
-            {tab === 'transactions' && (
+            {tab === 'transactions' && ledger === 'cards' && (
               <TransactionsTable
+                switcher={ledgerSwitch}
                 transactions={transactions}
                 month={activeMonth}
                 annotations={state.annotations}
                 goals={state.goals}
                 frequencies={frequencies}
+                detected={detected}
+                notes={notes}
                 goalFilter={goalFilter}
                 query={query}
                 onQueryChange={setQuery}
                 onClearGoalFilter={() => setGoalFilter(null)}
                 onSetMerchantRule={setMerchantRule}
                 onSetAnnotation={setAnnotation}
+                onSetOneOff={setTransactionOneOff}
                 onSaveManual={saveManualPayment}
                 onDeleteManual={deleteTransaction}
               />
@@ -1050,8 +1223,13 @@ function AppShell({
             )}
             {tab === 'merchants' && (
               <MerchantsPanel
+                key={activeId} // עמוד, שורה פתוחה ושם בעריכה לא עוברים למשק בית אחר
                 transactions={transactions}
-                merchantRules={state.merchantRules}
+                stores={stores}
+                recurring={recurring}
+                maybe={maybe}
+                filter={storeFilter}
+                onFilter={setStoreFilter}
                 onSetMerchantRule={setMerchantRule}
               />
             )}
@@ -1059,11 +1237,14 @@ function AppShell({
               <ImportPanel
                 key={activeId} // תוצאות של ייבוא לא מוצגות תחת השם של משק בית אחר
                 state={state}
+                classified={classifiedStores(payees)}
+                income={income}
                 onImport={importTransactions}
                 onImportMovements={importMovements}
                 onExport={() => exportState(state)}
                 onReset={resetAll}
                 onDone={() => setTab('dashboard')}
+                onShowIncome={() => setTab('plan')}
               />
             )}
           </>

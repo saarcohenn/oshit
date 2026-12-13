@@ -2,15 +2,18 @@ import { useState } from 'react'
 import type { CategoryId, Frequency, Necessity, Transaction } from '../types'
 import { guessCategory, NECESSITY_LABEL } from '../lib/categories'
 import { useCategories } from '../lib/categoryContext'
-import { FREQUENCIES, FREQUENCY_LABEL, monthlyEquivalent } from '../lib/frequency'
+import { FREQUENCIES, FREQUENCY_LABEL, frequencyInText, monthlyEquivalent } from '../lib/frequency'
 import { ils } from '../lib/format'
-import { tr } from '../lib/i18n'
+import { tr, trf } from '../lib/i18n'
 
 interface Props {
   /** ערכי פתיחה לעריכת תשלום קיים; ריק = הוספה חדשה */
   editing?: Transaction
+  /** התדירות שכבר נבחרה לבית העסק הזה, כדי שעריכה לא תמחק אותה */
+  editingFrequency?: Frequency
   defaultDate: string
-  onSave: (payment: ManualPaymentDraft, frequency: Frequency) => void
+  /** ‏undefined = לזהות לבד */
+  onSave: (payment: ManualPaymentDraft, frequency: Frequency | undefined) => void
   onCancel: () => void
 }
 
@@ -25,14 +28,15 @@ export interface ManualPaymentDraft {
   note: string
 }
 
-export default function ManualPaymentForm({ editing, defaultDate, onSave, onCancel }: Props) {
+export default function ManualPaymentForm({ editing, editingFrequency, defaultDate, onSave, onCancel }: Props) {
   const cats = useCategories()
   const [merchant, setMerchant] = useState(editing?.merchant ?? '')
   const [amount, setAmount] = useState<string>(editing ? String(editing.amount) : '')
   const [date, setDate] = useState(editing?.date ?? defaultDate)
   const [paidVia, setPaidVia] = useState(editing?.paidVia ?? '')
   const [note, setNote] = useState('')
-  const [frequency, setFrequency] = useState<Frequency>('monthly')
+  // פעם ברירת המחדל הייתה "כל חודש", וכל תשלום בודד נרשם כחיוב קבוע
+  const [frequency, setFrequency] = useState<Frequency | ''>(editingFrequency ?? '')
   // הקטגוריה ננחשת מהשם עד שהמשתמש בוחר בעצמו
   const [category, setCategory] = useState<CategoryId | ''>(editing?.category ?? '')
   const [necessity, setNecessity] = useState<Necessity | ''>(editing?.necessity ?? '')
@@ -55,16 +59,15 @@ export default function ManualPaymentForm({ editing, defaultDate, onSave, onCanc
         paidVia: paidVia.trim(),
         note: note.trim(),
       },
-      frequency,
+      frequency || undefined,
     )
   }
 
-  const monthly = monthlyEquivalent(numericAmount, frequency)
 
   return (
     <div className="card manual-form">
       <div className="card-title">
-        {editing ? '✏️ עריכת תשלום ידני' : '➕ הוספת תשלום שלא מופיע בכרטיס'}
+        {editing ? tr('✏️ עריכת תשלום ידני') : tr('➕ הוספת תשלום שלא מופיע בכרטיס')}
       </div>
       <div className="card-sub">{tr('לתשלומים שיוצאים מהחשבון אבל לא דרך כרטיס האשראי — העברה לאמא על החשמל, מזומן, הוראת קבע בבנק, או צ׳ק.')}</div>
 
@@ -137,10 +140,11 @@ export default function ManualPaymentForm({ editing, defaultDate, onSave, onCanc
 
         <label className="form-field">
           <span>{tr('כל כמה זמן מחייבים')}</span>
-          <select value={frequency} onChange={(e) => setFrequency(e.target.value as Frequency)}>
+          <select value={frequency} onChange={(e) => setFrequency(e.target.value as Frequency | '')}>
+            <option value="">{tr('זיהוי אוטומטי')}</option>
             {FREQUENCIES.map((f) => (
               <option key={f} value={f}>
-                {FREQUENCY_LABEL[f]}
+                {tr(FREQUENCY_LABEL[f])}
               </option>
             ))}
           </select>
@@ -157,24 +161,26 @@ export default function ManualPaymentForm({ editing, defaultDate, onSave, onCanc
         </label>
       </div>
 
-      {frequency !== 'monthly' && frequency !== 'oneoff' && numericAmount > 0 && (
+      {frequency && frequency !== 'monthly' && frequency !== 'oneoff' && numericAmount > 0 && (
         <div className="notice" style={{ marginTop: 14 }}>
-          חיוב של {ils(numericAmount)} {FREQUENCY_LABEL[frequency]} שווה{' '}
-          <strong>{ils(monthly)} בחודש</strong> — זה המספר להשוואה מול התקציב החודשי.
-          התדירות תישמר גם לחיובים הבאים של "{merchant || 'בית העסק'}".
+          {trf('{sum} {freq} שווים ל-{monthly} בחודש. זה המספר שמשווים לתקציב החודשי, והתדירות תישמר גם לחיובים הבאים.', {
+            sum: ils(numericAmount),
+            freq: frequencyInText(frequency),
+            monthly: ils(monthlyEquivalent(numericAmount, frequency)),
+          })}
         </div>
       )}
 
       <div className="toolbar" style={{ marginTop: 14, marginBottom: 0 }}>
         <button className="btn" disabled={!valid} onClick={submit}>
-          {editing ? 'שמירת השינויים' : 'הוספת התשלום'}
+          {editing ? tr('שמירת השינויים') : tr('הוספת התשלום')}
         </button>
         <button className="btn ghost" onClick={onCancel}>{tr('ביטול')}</button>
         {!valid && <span className="dim">{tr('צריך שם, סכום ותאריך')}</span>}
         {valid && !editing && (
           <span className="dim spacer">
-            ייווסף כ{cats.byId(effectiveCategory).emoji}{' '}
-            {cats.byId(effectiveCategory).name} · {tr(NECESSITY_LABEL[effectiveNecessity])}
+            {cats.byId(effectiveCategory).emoji} {cats.byId(effectiveCategory).name} ·{' '}
+            {tr(NECESSITY_LABEL[effectiveNecessity])}
           </span>
         )}
       </div>

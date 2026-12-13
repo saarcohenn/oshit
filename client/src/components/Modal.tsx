@@ -9,6 +9,8 @@ interface Props {
   children: ReactNode
   /** כפתורי הפעולה בתחתית */
   footer?: ReactNode
+  /** לתוכן עם טבלה */
+  wide?: boolean
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -21,7 +23,7 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
  * אחרת כל רינדור של ההורה היה מריץ את האפקט מחדש ומחזיר את המיקוד
  * לשדה הראשון באמצע הקלדה.
  */
-export default function Modal({ title, subtitle, onClose, children, footer }: Props) {
+export default function Modal({ title, subtitle, onClose, children, footer, wide }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
@@ -30,7 +32,9 @@ export default function Modal({ title, subtitle, onClose, children, footer }: Pr
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
     const root = panel.current
-    const first = root?.querySelector<HTMLElement>('input, select, textarea') ?? root?.querySelector<HTMLElement>(FOCUSABLE)
+    // שדה לכתיבה, אם יש. תיבת סימון ברשימה היא לא המקום שבו מתחילים
+    const field = 'input:not([type="checkbox"]):not([type="radio"]), select, textarea'
+    const first = root?.querySelector<HTMLElement>(field) ?? root?.querySelector<HTMLElement>(FOCUSABLE)
     ;(first ?? root)?.focus()
 
     const onKey = (e: KeyboardEvent) => {
@@ -65,7 +69,7 @@ export default function Modal({ title, subtitle, onClose, children, footer }: Pr
   return (
     <>
       <div className="drawer-scrim open" onClick={() => close.current()} />
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panel} tabIndex={-1}>
+      <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panel} tabIndex={-1}>
         <div className="modal-head">
           <div>
             <h3 id={titleId}>{title}</h3>

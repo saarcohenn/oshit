@@ -4,13 +4,14 @@ import Anthropic from '@anthropic-ai/sdk'
 import { readConfig, readPortfolioFile } from './config.js'
 import type { AgentDef, ServicePayload } from './defs.js'
 import { Oshit, type AgentId } from './oshit.js'
+import { serveOsh } from './osh.js'
 import { fetchMany } from './prices.js'
 import { execute, type RunOutcome, type Trigger } from './run.js'
 import { isDue, wallClock } from './schedule.js'
 import { Telegram, formatMessage, parseLinkCode, shouldNotify } from './telegram.js'
 
 /**
- * השירות: מתזמן, תור "הרץ עכשיו", טלגרם ודופק.
+ * השירות: מתזמן, תור "הרץ עכשיו", השיחה עם Osh, טלגרם ודופק.
  *
  * הסוכנים עצמם מוגדרים ב-Osh.it ונמשכים בכל סבב — סוכן שנוסף או נערך במסך
  * רץ בלי פריסה ובלי הפעלה מחדש. ריצה אחת בכל רגע: סוכנים שרצים במקביל לא
@@ -229,5 +230,6 @@ console.log(
 )
 void importOldPortfolio().then(() => tick())
 void poll()
+void serveOsh(oshit, client)
 setInterval(() => void tick(), TICK_MS)
 setInterval(() => void poll(), POLL_MS)

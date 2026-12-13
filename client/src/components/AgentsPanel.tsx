@@ -3,7 +3,7 @@ import type { AgentDef, AgentEvent, AgentId, AgentRun, AgentsSnapshot } from '..
 import { api } from '../lib/api'
 import { getLang, tr, trf, useLang } from '../lib/i18n'
 import VoxelFigure, { type FigureState } from './VoxelFigure'
-import AgentsBudget from './AgentsBudget'
+import AgentsBudget, { modelName, usd } from './AgentsBudget'
 import AgentManager from './AgentManager'
 import PortfolioEditor from './PortfolioEditor'
 import TelegramCard from './TelegramCard'
@@ -16,13 +16,28 @@ interface Props {
 
 type Catalog = AgentsSnapshot['catalog']
 
+/** מה שמוצג במסך. המסך היה ערימה אחת של שמונה כרטיסים, ומה שמשתנה כל יום נקבר בתוכה */
+const SECTIONS = [
+  { id: 'now', label: 'מה קורה' },
+  { id: 'log', label: 'יומן' },
+  { id: 'manage', label: 'הסוכנים' },
+  { id: 'portfolio', label: 'התיק' },
+  { id: 'settings', label: 'הגדרות' },
+] as const
+type Section = (typeof SECTIONS)[number]['id']
+
+/** השיחה עם Osh אינה סוכן, אבל היא משלמת מאותו תקציב ולכן מופיעה בפירוט שלו */
+const OSH_CHAT = 'osh:chat'
+
 /** שם בשפת המסך. ריצה של סוכן שנמחק עדיין מוצגת — עם המזהה שלו */
 const nameOf = (defs: AgentDef[], id: AgentId) => {
+  if (id === OSH_CHAT) return tr('השיחה עם Osh')
   const def = defs.find((d) => d.id === id)
   return def ? pick(def.name, def.nameEn) : id
 }
 
-const colorOf = (defs: AgentDef[], id: AgentId) => defs.find((d) => d.id === id)?.color ?? '#8a949b'
+const colorOf = (defs: AgentDef[], id: AgentId) =>
+  id === OSH_CHAT ? 'var(--accent)' : (defs.find((d) => d.id === id)?.color ?? '#8a949b')
 
 const TYPE_ICON: Record<AgentEvent['type'], string> = {
   start: '▶️',
@@ -156,12 +171,6 @@ function costOf(run: AgentRun): string | null {
   return `$${usd.toFixed(3)}`
 }
 
-/** claude-opus-5-5 → Opus 5.5 */
-function modelName(model: string | null | undefined): string {
-  const m = model?.match(/^claude-([a-z]+)-(\d+)-(\d+)/)
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : (model ?? '')
-}
-
 /** אירוע זהה מגיע פעמיים כשהיומן המורחב נטען בזמן ריצה — מפתח לסינון */
 const eventKey = (e: AgentEvent) => `${e.runId}|${e.at}|${e.type}|${e.tool ?? ''}`
 
@@ -172,6 +181,58 @@ const timeOf = (iso: string) =>
     second: '2-digit',
   })
 
+/** שעה כשזה היום, ותאריך עם שעה כשלא. "הסתיים · 08:02" לבד לא אומר מאיזה יום */
+function whenOf(iso: string): string {
+  const date = new Date(iso)
+  const time = date.toLocaleTimeString(getLang() === 'he' ? 'he-IL' : 'en-GB', { hour: '2-digit', minute: '2-digit' })
+  if (date.toDateString() === new Date().toDateString()) return trf('היום, {time}', { time })
+  const day = date.toLocaleDateString(getLang() === 'he' ? 'he-IL' : 'en-GB', { day: 'numeric', month: 'short' })
+  return `${day}, ${time}`
+}
+
+/** סיכום ארוך מזה נפתח בלחיצה, כדי שסוכן אחד לא ימתח את כל השורה */
+const LONG_SUMMARY = 240
+
+/** מה הסוכן אמר בפעם האחרונה, וכמה זה עלה */
+function LastRun({ run }: { run: AgentRun | undefined }) {
+  const [open, setOpen] = useState(false)
+  if (!run) return <p className="dim">{tr('עוד לא רץ')}</p>
+  const cost = costOf(run)
+  const summary = pick(run.summary, run.summaryEn)
+  const long = summary.length > LONG_SUMMARY
+  return (
+    <>
+      <p className="dim tiny">
+        {run.status === 'running'
+          ? tr('רץ עכשיו')
+          : trf('{status} · {time}', {
+              status: tr(run.status === 'done' ? 'הסתיים' : 'נכשל'),
+              time: whenOf(run.finishedAt ?? run.startedAt),
+            })}
+      </p>
+      {summary && <p className={long && !open ? 'clamped' : ''}>{summary}</p>}
+      {long && (
+        <button className="link-btn" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? tr('הצגת פחות') : tr('הסיכום המלא')}
+        </button>
+      )}
+      {cost && run.inputTokens != null && run.outputTokens != null && (
+        <p
+          className="dim tiny"
+          title={trf('{input} טוקנים נכנסים · {output} יוצאים', {
+            input: run.inputTokens.toLocaleString(),
+            output: run.outputTokens.toLocaleString(),
+          })}
+        >
+          {trf('עלה כ-{cost}', { cost })}
+          {run.model && ` · ${modelName(run.model)}`}
+          {!!run.searches && ` · ${trf('{n} חיפושים', { n: run.searches })}`}
+        </p>
+      )}
+    </>
+  )
+}
+
 export default function AgentsPanel({ householdId, isOwner, subscribe }: Props) {
   const [snapshot, setSnapshot] = useState<AgentsSnapshot | null>(null)
   const [error, setError] = useState('')
@@ -181,6 +242,7 @@ export default function AgentsPanel({ householdId, isOwner, subscribe }: Props) 
   /** יומן מורחב (250 או 1000) שנטען מהשרת. ‏null — מוצג הזנב מתוך הריצות */
   const [longLog, setLongLog] = useState<{ size: number; events: AgentEvent[] } | null>(null)
   const [logLoading, setLogLoading] = useState(false)
+  const [section, setSection] = useState<Section>('now')
   const lang = useLang()
 
   const load = useCallback(async () => {
@@ -294,14 +356,38 @@ export default function AgentsPanel({ householdId, isOwner, subscribe }: Props) 
     }
   }
 
+  /*
+   * כל החלקים נשארים טעונים, ורק אחד מוצג: בתיק ובסוכנים יש טיוטות שעוד לא נשמרו,
+   * ומעבר לשונית לא אמור לזרוק אותן.
+   */
+  const show = (id: Section) => ({ display: section === id ? undefined : 'none' })
+  const budget = snapshot?.budget
+
   return (
     <div className="grid">
-      <div className="card">
-        <div className="card-title">{tr('סוכנים')}</div>
-        <div className="card-sub">
-          {tr('סוכני Claude שרצים על השרת שלכם. הם מנתחים ומסכמים — לעולם לא מבצעים פעולה, ואין להם גישה לחשבון המסחר.')}
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">{tr('סוכנים')}</h1>
+          <div className="page-sub">
+            {tr('סוכני Claude שרצים על השרת שלכם. הם מנתחים ומסכמים, לעולם לא מבצעים פעולה, ואין להם גישה לחשבון המסחר.')}
+          </div>
         </div>
+      </div>
 
+      <div className="control-row">
+        <div className="seg" role="group" aria-label={tr('מה להציג')}>
+          {SECTIONS.map(({ id, label }) => (
+            <button key={id} className={section === id ? 'on' : ''} aria-pressed={section === id} onClick={() => setSection(id)}>
+              {tr(label)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && <div className="notice warn" role="alert">{error}</div>}
+      {notice && <div className="notice">{notice}</div>}
+
+      <div className="card" style={show('now')}>
         <div className="agents-status" role="status">
           {!configured ? (
             <>
@@ -319,12 +405,16 @@ export default function AgentsPanel({ householdId, isOwner, subscribe }: Props) 
               {tr('שירות הסוכנים לא מחובר — בדקו שהקונטיינר oshit-agents רץ.')}
             </>
           )}
+          {budget && (
+            <button className="link-btn spacer" onClick={() => setSection('settings')}>
+              {budget.budgetUsd != null
+                ? trf('החודש: {spent} מתוך {limit}', { spent: usd(budget.spentUsd), limit: usd(budget.budgetUsd) })
+                : trf('החודש: {spent}', { spent: usd(budget.spentUsd) })}
+            </button>
+          )}
         </div>
 
-        {error && <div className="notice warn" role="alert">{error}</div>}
-        {notice && <div className="notice">{notice}</div>}
-
-        <div className="agents-stage" style={{ marginTop: 14 }}>
+        <div className="agents-stage">
           {agents.map((def) => {
             const agent = def.id
             const run = latest.get(agent)
@@ -340,36 +430,40 @@ export default function AgentsPanel({ householdId, isOwner, subscribe }: Props) 
                   bubble={figure.bubble}
                   label={trf('{name} — {state}', { name, state: tr(STATE_LABEL[figure.state]) })}
                 />
-                <div className="agent-slot-name">
-                  {name}
-                  {/* גם אחרי הסיום: הבועה עדיין מציגה ערכים לדוגמה, ואסור שייראו אמיתיים */}
-                  {run?.demo && <span className="demo-tag">{tr('הדגמה')}</span>}
-                </div>
-                <div className="agent-slot-role">{pick(def.role, def.roleEn)}</div>
-                {isOwner && (
-                  <div className="agent-slot-actions">
+                <div className="agent-slot-text">
+                  <div className="agent-slot-name">
+                    {name}
+                    {/* גם אחרי הסיום: הבועה עדיין מציגה ערכים לדוגמה, ואסור שייראו אמיתיים */}
+                    {run?.demo && <span className="demo-tag">{tr('הדגמה')}</span>}
+                  </div>
+                  <div className="agent-slot-role">{pick(def.role, def.roleEn)}</div>
+                  <LastRun run={run} />
+                  {isOwner && (
                     <button
-                      className="btn sm"
+                      className="btn ghost sm"
                       onClick={() => void runNow(agent)}
                       disabled={!configured || busy}
                       title={!configured ? tr('שירות הסוכנים לא מוגדר בשרת') : undefined}
                     >
                       {tr('הרץ עכשיו')}
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             )
           })}
         </div>
 
-        <div className="agent-slot-actions" style={{ marginTop: 14 }}>
+        <div className="agents-foot dim">
           {isOwner ? (
-            <button className="btn ghost" onClick={() => void runDemo()} disabled={demoActive}>
-              {demoActive ? tr('הדגמה רצה…') : tr('הדגמה')}
-            </button>
+            <>
+              {tr('רוצים לראות איך זה נראה בלי לשלם?')}{' '}
+              <button className="link-btn" onClick={() => void runDemo()} disabled={demoActive}>
+                {demoActive ? tr('הדגמה רצה…') : tr('הרצת הדגמה')}
+              </button>
+            </>
           ) : (
-            <span className="dim">{tr('רק בעלים של משק הבית יכולים להפעיל סוכנים.')}</span>
+            tr('רק בעלים של משק הבית יכולים להפעיל סוכנים.')
           )}
         </div>
 
@@ -379,64 +473,7 @@ export default function AgentsPanel({ householdId, isOwner, subscribe }: Props) 
         </div>
       </div>
 
-      <div className="card">
-        <div className="card-title">{tr('ריצה אחרונה')}</div>
-        <div className="agent-runs">
-          {agents.map((def) => {
-            const agent = def.id
-            const run = latest.get(agent)
-            const cost = run ? costOf(run) : null
-            return (
-              <div className="agent-run" key={agent}>
-                <div className="agent-run-head">
-                  <span className="agent-swatch" style={{ background: def.color }} />
-                  {pick(def.name, def.nameEn)}
-                  {run?.demo && <span className="demo-tag">{tr('הדגמה')}</span>}
-                </div>
-                {!run ? (
-                  <p className="dim">{tr('עוד לא רץ')}</p>
-                ) : (
-                  <>
-                    <p className="dim">
-                      {run.status === 'running'
-                        ? tr('רץ עכשיו')
-                        : trf('{status} · {time}', {
-                            status: tr(run.status === 'done' ? 'הסתיים' : 'נכשל'),
-                            time: timeOf(run.finishedAt ?? run.startedAt),
-                          })}
-                    </p>
-                    {run.summary && <p>{pick(run.summary, run.summaryEn)}</p>}
-                    {cost && run.inputTokens != null && run.outputTokens != null && (
-                      <p className="dim">
-                        {trf('{input} טוקנים נכנסים · {output} יוצאים · כ-{cost}', {
-                          input: run.inputTokens.toLocaleString(),
-                          output: run.outputTokens.toLocaleString(),
-                          cost,
-                        })}
-                        {run.model && ` · ${modelName(run.model)}`}
-                        {!!run.searches && ` · ${trf('{n} חיפושים', { n: run.searches })}`}
-                      </p>
-                    )}
-                  </>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
-
-      {snapshot && (
-        <AgentsBudget
-          householdId={householdId}
-          isOwner={isOwner}
-          budget={snapshot.budget}
-          agentName={(agent) => nameOf(defs, agent)}
-          agentColor={(agent) => colorOf(defs, agent)}
-          onChange={(budget) => setSnapshot((prev) => (prev ? { ...prev, budget } : prev))}
-        />
-      )}
-
-      <div className="card">
+      <div className="card" style={show('log')}>
         <div className="agent-log-head">
           <div className="card-title">{tr('יומן חי')}</div>
           <span className="dim">
@@ -484,54 +521,72 @@ export default function AgentsPanel({ householdId, isOwner, subscribe }: Props) 
             ))}
           </ul>
         ) : (
-          <p className="dim">{tr('עוד אין צעדים. לחצו "הדגמה" כדי לראות את הסוכנים בפעולה.')}</p>
+          <p className="dim">{tr('עוד אין צעדים. הריצו סוכן, או את ההדגמה, והם יופיעו כאן.')}</p>
         )}
-      </div>
-
-      <div className="card">
-        <div className="card-title">{tr('מה נשלח ל-Anthropic')}</div>
-        <div className="card-sub">
-          {tr('כדי לנתח, כל סוכן שולח למודל רק את מה שמפורט כאן. ההחלטה מה לעשות עם הממצאים — שלכם.')}
-        </div>
-        <ul className="import-summary">
-          {agents.map((def) => (
-            <li key={def.id}>
-              <strong>{pick(def.name, def.nameEn)}</strong>
-              {def.tools.length ? (
-                <ul>
-                  {def.tools.map((t) => (
-                    <li key={t}>
-                      {catalog[t] ? `${pick(catalog[t].label, catalog[t].labelEn)}: ${pick(catalog[t].sends, catalog[t].sendsEn)}` : t}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                ` — ${tr('בלי כלים: רק ההנחיות שלו')}`
-              )}
-            </li>
-          ))}
-        </ul>
       </div>
 
       {snapshot && (
         <>
-          <AgentManager
-            householdId={householdId}
-            isOwner={isOwner}
-            defs={defs}
-            catalog={catalog}
-            memory={snapshot.memory}
-            onChanged={load}
-          />
-          <PortfolioEditor
-            householdId={householdId}
-            isOwner={isOwner}
-            portfolio={snapshot.portfolio}
-            symbolCheck={snapshot.symbolCheck}
-            serviceAlive={alive}
-            onChanged={load}
-          />
-          <TelegramCard householdId={householdId} isOwner={isOwner} telegram={snapshot.telegram} onChanged={load} />
+          <div style={show('manage')}>
+            <AgentManager
+              householdId={householdId}
+              isOwner={isOwner}
+              defs={defs}
+              catalog={catalog}
+              memory={snapshot.memory}
+              onChanged={load}
+            />
+          </div>
+          <div style={show('portfolio')}>
+            <PortfolioEditor
+              householdId={householdId}
+              isOwner={isOwner}
+              portfolio={snapshot.portfolio}
+              symbolCheck={snapshot.symbolCheck}
+              serviceAlive={alive}
+              onChanged={load}
+            />
+          </div>
+          <div className="grid" style={show('settings')}>
+            <div className="grid cols-2 top">
+              <AgentsBudget
+                householdId={householdId}
+                isOwner={isOwner}
+                budget={snapshot.budget}
+                agentName={(agent) => nameOf(defs, agent)}
+                agentColor={(agent) => colorOf(defs, agent)}
+                onChange={(budget) => setSnapshot((prev) => (prev ? { ...prev, budget } : prev))}
+              />
+              <TelegramCard householdId={householdId} isOwner={isOwner} telegram={snapshot.telegram} onChanged={load} />
+            </div>
+            <div className="card">
+              <div className="card-title">{tr('מה נשלח ל-Anthropic')}</div>
+              <div className="card-sub">
+                {tr('כדי לנתח, כל סוכן שולח למודל רק את מה שמפורט כאן. ההחלטה מה לעשות עם הממצאים — שלכם.')}
+              </div>
+              {agents.map((def) => (
+                <details className="fold" key={def.id}>
+                  <summary>
+                    <span className="agent-swatch" style={{ background: def.color }} /> {pick(def.name, def.nameEn)}
+                  </summary>
+                  {def.tools.length ? (
+                    <ul className="import-summary">
+                      {def.tools.map((t) => (
+                        <li key={t}>
+                          {catalog[t]
+                            ? `${pick(catalog[t].label, catalog[t].labelEn)}: ${pick(catalog[t].sends, catalog[t].sendsEn)}`
+                            : t}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="dim">{tr('בלי כלים: רק ההנחיות שלו')}</p>
+                  )}
+                </details>
+              ))}
+              <p className="dim tiny">{tr('השיחה עם Osh שולחת את מה שמפורט במסך שלה, ומשלמת מאותו תקציב.')}</p>
+            </div>
+          </div>
         </>
       )}
     </div>

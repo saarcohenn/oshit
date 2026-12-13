@@ -1,5 +1,6 @@
 import type { Transaction } from '../types'
 import { transactionMonth } from './analytics'
+import { cycleMonth } from './cycle'
 import { addMonths } from './plan'
 
 export type MonthStatus = 'full' | 'partial' | 'missing'
@@ -67,6 +68,41 @@ export function monthCoverage(transactions: Transaction[]): Coverage {
     missing: months.filter((m) => m.status === 'missing').map((m) => m.month),
     partial: months.filter((m) => m.status === 'partial').map((m) => m.month),
   }
+}
+
+/** היום לפי השעון המקומי. ‏toISOString הוא UTC, ובחצות בישראל הוא עוד באתמול */
+export function todayIso(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+/**
+ * החודשים שאפשר ללמוד מהם: מלאים, ושכבר קרו. מהחדש לישן.
+ *
+ * קובץ כרטיס שיובא היום כבר מכיל קניות שיחויבו רק בחודש הבא. החודש הזה נראה
+ * בנתונים כמו כל חודש אחר, אבל יש בו רבע מהקניות — וכל ממוצע או אחוז שנשען
+ * עליו יוצא עקום. החודש הנוכחי נכנס רק כשכבר יש בו בערך מה שיש בחודש רגיל.
+ */
+export function settledMonths(transactions: Transaction[], now = new Date()): string[] {
+  const { months } = monthCoverage(transactions)
+  const current = cycleMonth(todayIso(now))
+  const full = months.filter((m) => m.status === 'full')
+  const past = full.filter((m) => m.month < current)
+  const counts = past.map((m) => m.count).sort((a, b) => a - b)
+  const typical = counts[Math.floor(counts.length / 2)] ?? 0
+  const running = full.find((m) => m.month === current)
+  const list = past.map((m) => m.month)
+  if (running && running.count >= typical * 0.7) list.push(current)
+  return list.sort().reverse()
+}
+
+/** החודש שהאפליקציה נפתחת עליו: האחרון שיש עליו תמונה מלאה */
+export function defaultMonth(transactions: Transaction[], now = new Date()): string {
+  const settled = settledMonths(transactions, now)[0]
+  if (settled) return settled
+  const current = cycleMonth(todayIso(now))
+  const present = monthCoverage(transactions).months.filter((m) => m.count > 0).map((m) => m.month)
+  return present.filter((m) => m <= current).pop() ?? present[0] ?? ''
 }
 
 /** רשימת החודשים מ-from עד to ועד בכלל */

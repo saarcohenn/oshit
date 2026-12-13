@@ -79,6 +79,7 @@ export function reassignTransactions(state: AppState, from: CategoryId, to: Cate
     ...state,
     transactions: state.transactions.map((t) => (t.category === from ? { ...t, category: to } : t)),
     merchantRules: state.merchantRules.map((r) => (r.category === from ? { ...r, category: to } : r)),
+    contextNotes: state.contextNotes.map((n) => (n.category === from ? { ...n, category: to } : n)),
   }
 }
 
@@ -89,6 +90,7 @@ export function reassignTransactions(state: AppState, from: CategoryId, to: Cate
  * - יעד שהיה מקושר אליה מתנתק, וממשיך לספור רק עסקאות ששויכו אליו ידנית.
  *   הוא לא עובר לקטגוריית ההעברה: ברירת המחדל שלה היא "שונות", ושם הוא היה
  *   סופר כל עסקה כתשלום עבורו.
+ * - הקשר שתיאר אותה נשאר עם הטקסט שלו, ומפסיק להוציא קניות מהממוצעים.
  * - כלל בית עסק שעוד מפנה אליה מאבד את הקטגוריה, והעסקאות הבאות של בית העסק
  *   יסווגו אוטומטית. כלל שיש מאחוריו עסקאות כבר הועבר ב-reassignTransactions,
  *   ולכן נשארים כאן רק כללים של בתי עסק שאין להם עסקאות.
@@ -113,6 +115,9 @@ export function withCategories(state: AppState, categories: Category[]): AppStat
     ),
     merchantRules: state.merchantRules.map((r) =>
       r.category && removed.has(r.category) ? { ...r, category: undefined } : r,
+    ),
+    contextNotes: state.contextNotes.map((n) =>
+      n.category && removed.has(n.category) ? { ...n, category: undefined } : n,
     ),
   }
 }

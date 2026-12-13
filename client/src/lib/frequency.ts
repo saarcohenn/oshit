@@ -1,4 +1,5 @@
 import type { Frequency } from '../types'
+import { tr } from './i18n'
 
 export const FREQUENCIES: Frequency[] = [
   'monthly',
@@ -15,7 +16,7 @@ export const FREQUENCY_LABEL: Record<Frequency, string> = {
   quarterly: 'כל שלושה חודשים',
   semiannual: 'כל חצי שנה',
   yearly: 'פעם בשנה',
-  oneoff: 'חד-פעמי',
+  oneoff: 'לא קבוע',
 }
 
 export const FREQUENCY_SHORT: Record<Frequency, string> = {
@@ -24,8 +25,11 @@ export const FREQUENCY_SHORT: Record<Frequency, string> = {
   quarterly: 'רבעוני',
   semiannual: 'חצי-שנתי',
   yearly: 'שנתי',
-  oneoff: 'חד-פעמי',
+  oneoff: 'לא קבוע',
 }
+
+/** התדירות בתוך משפט. באנגלית תווית מתחילה באות גדולה, ובאמצע משפט היא נראית כמו טעות */
+export const frequencyInText = (frequency: Frequency) => tr(FREQUENCY_LABEL[frequency]).toLowerCase()
 
 /** כמה חודשים עוברים בין חיוב לחיוב */
 export const MONTHS_PER_PERIOD: Record<Frequency, number> = {
@@ -45,12 +49,6 @@ export const MONTHS_PER_PERIOD: Record<Frequency, number> = {
 export function monthlyEquivalent(amount: number, frequency: Frequency): number {
   if (frequency === 'oneoff') return 0
   return amount / MONTHS_PER_PERIOD[frequency]
-}
-
-/** העלות השנתית של חיוב חוזר */
-export function yearlyEquivalent(amount: number, frequency: Frequency): number {
-  if (frequency === 'oneoff') return amount
-  return (amount * 12) / MONTHS_PER_PERIOD[frequency]
 }
 
 /** '2026-08' + כל חודשיים => '2026-10' */

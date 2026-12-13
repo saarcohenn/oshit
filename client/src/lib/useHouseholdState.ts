@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react'
-import type { AgentEvent, AppState } from '../types'
+import type { AgentEvent, AppState, OshTurn } from '../types'
 import { api, ConflictError, type Household, type HouseholdKind } from './api'
 import { SaveQueue, type SaveFailure } from './saveQueue'
 import { EMPTY_STATE } from './storage'
@@ -255,6 +255,16 @@ export function useHouseholdState() {
     }
   }, [])
 
+  /** אותו דבר לשיחה עם Osh: כל שינוי בהודעה מגיע כהודעה שלמה */
+  const oshListeners = useRef(new Set<(turn: OshTurn) => void>())
+
+  const subscribeOsh = useCallback((listener: (turn: OshTurn) => void) => {
+    oshListeners.current.add(listener)
+    return () => {
+      oshListeners.current.delete(listener)
+    }
+  }, [])
+
   useEffect(() => {
     if (!activeId) return
     let source: EventSource | null = null
@@ -282,6 +292,16 @@ export function useHouseholdState() {
         return // אירוע פגום לא יפיל את הזרם כולו
       }
       for (const listener of agentListeners.current) listener(event)
+    })
+
+    source.addEventListener('osh', (e) => {
+      let turn: OshTurn
+      try {
+        turn = JSON.parse((e as MessageEvent).data) as OshTurn
+      } catch {
+        return
+      }
+      for (const listener of oshListeners.current) listener(turn)
     })
 
     source.onerror = () => {
@@ -447,6 +467,7 @@ export function useHouseholdState() {
     pendingLocalImport,
     consumeLocalImport,
     subscribeAgentEvents,
+    subscribeOsh,
     /** טעינה מלאה של הבית הזה, אם הוא עוד על המסך. אם עברו לאחר, הוא ייטען כשיחזרו אליו */
     reload: () => (activeId && opened.current?.id === activeId ? loadHousehold(activeId) : Promise.resolve()),
   }

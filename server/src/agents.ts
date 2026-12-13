@@ -3,7 +3,7 @@ import express from 'express'
 import { db, uid } from './db.js'
 import { broadcastAgent } from './events.js'
 import { readState, readVersion } from './state.js'
-import { buildSpendingContext } from './agentContext.js'
+import { buildPlanContext, buildSpendingContext } from './agentContext.js'
 import {
   BUILTIN_IDS,
   agentExists,
@@ -16,6 +16,7 @@ import {
   listAgentDefs,
   saveAgentMemory,
   saveSymbolCheck,
+  sharesPlan,
   telegramLink,
 } from './agentDefs.js'
 
@@ -105,7 +106,48 @@ export function tokenMatches(authorization: string | undefined): boolean {
   return timingSafeEqual(a, b)
 }
 
+/**
+ * שער לכל נתיב ששייך לשירות.
+ *
+ * בלי AGENTS_TOKEN מוגדר הוא מחזיר 404, לא 401: בפריסה בלי סוכנים אין כאן משטח
+ * תקיפה בכלל, ואין סיבה לאשר מבחוץ שהנתיבים קיימים.
+ */
+export const requireAgentService: express.RequestHandler = (req, res, next) => {
+  if (!agentsConfigured()) return res.status(404).json({ error: 'לא נמצא' })
+  if (!tokenMatches(req.headers.authorization)) return res.status(401).json({ error: 'לא מורשה' })
+  next()
+}
+
 /* ---------------- ולידציה ---------------- */
+
+/** השימוש והעלות שהשירות מדווח. העלות נספרת לתקציב, ולכן ערך מופרך נדחה */
+export function parseUsage(raw: unknown): { ok: true; usage: AgentUsage } | { ok: false; error: string } {
+  const u = (raw ?? {}) as Record<string, unknown>
+  const input = Number(u.input)
+  const output = Number(u.output)
+  if (!Number.isInteger(input) || !Number.isInteger(output) || input < 0 || output < 0) {
+    return { ok: false, error: 'usage לא תקין' }
+  }
+  const usage: AgentUsage = { input, output }
+  for (const key of ['cacheWrite', 'cacheRead', 'searches'] as const) {
+    if (u[key] == null) continue
+    const n = Number(u[key])
+    if (!Number.isInteger(n) || n < 0) return { ok: false, error: 'usage לא תקין' }
+    usage[key] = n
+  }
+  if (u.costUsd != null) {
+    const cost = Number(u.costUsd)
+    // ריצה אחת של 100$ היא באג או התקפה — לא משהו שנרשם לתקציב בשקט
+    if (!Number.isFinite(cost) || cost < 0 || cost > 100) return { ok: false, error: 'עלות לא תקינה' }
+    usage.costUsd = cost
+  }
+  if (u.model != null) {
+    const model = String(u.model)
+    if (!/^[a-z0-9.-]{1,64}$/.test(model)) return { ok: false, error: 'מודל לא תקין' }
+    usage.model = model
+  }
+  return { ok: true, usage }
+}
 
 type Validation = { ok: true; event: AgentEventInput } | { ok: false; error: string }
 
@@ -148,38 +190,16 @@ export function validateAgentEvent(body: unknown): Validation {
     event.data = b.data
   }
   if (b.usage != null) {
-    const u = b.usage as Record<string, unknown>
-    const input = Number(u.input)
-    const output = Number(u.output)
-    if (!Number.isInteger(input) || !Number.isInteger(output) || input < 0 || output < 0) {
-      return { ok: false, error: 'usage לא תקין' }
-    }
-    const usage: AgentUsage = { input, output }
-    for (const key of ['cacheWrite', 'cacheRead', 'searches'] as const) {
-      if (u[key] == null) continue
-      const n = Number(u[key])
-      if (!Number.isInteger(n) || n < 0) return { ok: false, error: 'usage לא תקין' }
-      usage[key] = n
-    }
-    if (u.costUsd != null) {
-      const cost = Number(u.costUsd)
-      // ריצה אחת של 100$ היא באג או התקפה — לא משהו שנרשם לתקציב בשקט
-      if (!Number.isFinite(cost) || cost < 0 || cost > 100) return { ok: false, error: 'עלות לא תקינה' }
-      usage.costUsd = cost
-    }
-    if (u.model != null) {
-      const model = String(u.model)
-      if (!/^[a-z0-9.-]{1,64}$/.test(model)) return { ok: false, error: 'מודל לא תקין' }
-      usage.model = model
-    }
-    event.usage = usage
+    const parsed = parseUsage(b.usage)
+    if (!parsed.ok) return parsed
+    event.usage = parsed.usage
   }
   return { ok: true, event }
 }
 
 /* ---------------- שמירה ושידור ---------------- */
 
-const householdExists = (id: string) =>
+export const householdExists = (id: string) =>
   Boolean(db.prepare('SELECT 1 FROM households WHERE id = ?').get(id))
 
 /** מוחק ריצות שגם מעבר לתקרה וגם ישנות, יחד עם האירועים שלהן */
@@ -417,11 +437,17 @@ export function setAgentBudget(householdId: string, budgetUsd: number | null) {
 
 const round4 = (n: number) => Math.round(n * 10_000) / 10_000
 
+/** איך השיחה עם Osh מופיעה בפירוט העלות. שם שלא יכול להיות מזהה של סוכן */
+export const OSH_SPENDER = 'osh:chat'
+
 /**
  * כמה הוצא החודש, מול התקציב.
  *
  * ריצות שקדמו לרישום העלות מוערכות לפי הטוקנים במחיר Opus 5.5 — עדיף הערכה
  * מאשר להעלים אותן. הדגמות לא נספרות: הן לא קוראות למודל.
+ *
+ * השיחה עם Osh (osh.ts) היא אותו כסף ואותה תקרה, ולכן היא נספרת כאן תחת
+ * OSH_SPENDER.
  */
 export function agentBudget(householdId: string, now = new Date()) {
   const start = monthStart(now)
@@ -433,11 +459,15 @@ export function agentBudget(householdId: string, now = new Date()) {
     (
       db
         .prepare(
-          `SELECT COALESCE(${column}, 'claude-opus-5-5') AS key, SUM(${cost}) AS usd, COUNT(*) AS runs
-           FROM agent_runs WHERE household_id = ? AND demo = 0 AND started_at >= ?
-           GROUP BY key ORDER BY usd DESC`,
+          `SELECT COALESCE(${column}, 'claude-opus-5-5') AS key, SUM(usd) AS usd, COUNT(*) AS runs FROM (
+             SELECT agent, model, ${cost} AS usd
+             FROM agent_runs WHERE household_id = ? AND demo = 0 AND started_at >= ?
+             UNION ALL
+             SELECT '${OSH_SPENDER}' AS agent, model, cost_usd AS usd
+             FROM osh_turns WHERE household_id = ? AND cost_usd IS NOT NULL AND created_at >= ?
+           ) GROUP BY key ORDER BY usd DESC`,
         )
-        .all(householdId, start) as Array<{ key: string; usd: number; runs: number }>
+        .all(householdId, start, householdId, start) as Array<{ key: string; usd: number; runs: number }>
     ).map((r) => ({ key: r.key, usd: round4(r.usd), runs: r.runs }))
   const byAgent = breakdown('agent')
   return {
@@ -565,20 +595,11 @@ export function startDemo(householdId: string): boolean {
 
 /* ---------------- הנתיבים של שירות הסוכנים ---------------- */
 
-/**
- * ‎/api/agents — נתיבים שרק שירות הסוכנים קורא להם.
- *
- * בלי AGENTS_TOKEN מוגדר הם מחזירים 404, לא 401: בפריסה בלי סוכנים אין
- * כאן משטח תקיפה בכלל, ואין סיבה לאשר מבחוץ שהנתיבים קיימים.
- */
+/** ‎/api/agents — נתיבים שרק שירות הסוכנים קורא להם */
 export function agentServiceRouter() {
   const router = express.Router()
 
-  router.use((req, res, next) => {
-    if (!agentsConfigured()) return res.status(404).json({ error: 'לא נמצא' })
-    if (!tokenMatches(req.headers.authorization)) return res.status(401).json({ error: 'לא מורשה' })
-    next()
-  })
+  router.use(requireAgentService)
 
   router.post('/events', (req, res) => {
     const household = String(req.body?.household ?? '')
@@ -679,7 +700,11 @@ export function agentServiceRouter() {
   router.get('/context', (req, res) => {
     const household = String(req.query.household ?? '')
     if (!householdExists(household)) return res.status(404).json({ error: 'משק הבית לא נמצא' })
-    res.json(buildSpendingContext(readState(household), readVersion(household)))
+    const state = readState(household)
+    res.json({
+      ...buildSpendingContext(state, readVersion(household)),
+      plan: sharesPlan(household) ? buildPlanContext(state) : null,
+    })
   })
 
   /** לפני כל קריאה למודל: האם התקציב החודשי נוצל */

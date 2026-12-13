@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type {
   CategoryId,
   Frequency,
@@ -11,18 +11,28 @@ import type {
 import { NECESSITY_LABEL } from '../lib/categories'
 import { useCategories } from '../lib/categoryContext'
 import { transactionMonth } from '../lib/analytics'
-import { FREQUENCIES, FREQUENCY_LABEL, FREQUENCY_SHORT, monthlyEquivalent } from '../lib/frequency'
+import { noteMatches } from '../lib/contextNotes'
+import { FREQUENCY_LABEL, frequencyInText, monthlyEquivalent } from '../lib/frequency'
 import { addMonths } from '../lib/plan'
+import type { Recurring } from '../lib/recurring'
 import { ils, ilsExact, monthLabel, shortDate, txCount } from '../lib/format'
+import type { NoteTools } from './ContextNotes'
+import FrequencySelect from './FrequencySelect'
 import ManualPaymentForm, { type ManualPaymentDraft } from './ManualPaymentForm'
 import { tr, trf } from '../lib/i18n'
 
 interface Props {
+  /** המעבר בין הכרטיסים לחשבון, שמשותף לשני המסכים */
+  switcher: ReactNode
   transactions: Transaction[]
   month: string
   annotations: Record<string, TxAnnotation>
   goals: Goal[]
+  /** התדירות שנבחרה ביד לכל בית עסק */
   frequencies: Record<string, Frequency>
+  /** מה שזוהה לבד. בית עסק שאינו כאן הוא לא חיוב קבוע */
+  detected: Record<string, Recurring>
+  notes: NoteTools
   /** סינון לפי יעד — מגיע ממסך "הכנסות ויעדים" בלחיצה על "הצגת ההוצאות" */
   goalFilter: string | null
   /** החיפוש חי בכותרת האפליקציה, כדי שאפשר יהיה לחפש מכל מסך */
@@ -31,24 +41,29 @@ interface Props {
   onClearGoalFilter: () => void
   onSetMerchantRule: (merchantKey: string, patch: Partial<Omit<MerchantRule, 'merchantKey'>>) => void
   onSetAnnotation: (transactionId: string, patch: Partial<TxAnnotation>) => void
-  onSaveManual: (draft: ManualPaymentDraft, frequency: Frequency) => void
+  onSetOneOff: (transactionId: string, oneOff: boolean) => void
+  onSaveManual: (draft: ManualPaymentDraft, frequency: Frequency | undefined) => void
   onDeleteManual: (id: string) => void
 }
 
 type SortKey = 'date' | 'amount' | 'merchant'
 
 export default function TransactionsTable({
+  switcher,
   transactions,
   month,
   annotations,
   goals,
   frequencies,
+  detected,
+  notes,
   goalFilter,
   query,
   onQueryChange,
   onClearGoalFilter,
   onSetMerchantRule,
   onSetAnnotation,
+  onSetOneOff,
   onSaveManual,
   onDeleteManual,
 }: Props) {
@@ -93,7 +108,7 @@ export default function TransactionsTable({
       if (
         q &&
         !t.merchant.toLowerCase().includes(q) &&
-        !t.merchantKey.includes(q) &&
+        !(t.bankName ?? '').toLowerCase().includes(q) &&
         !t.card.toLowerCase().includes(q) &&
         !(ann?.reference ?? '').toLowerCase().includes(q) &&
         !(ann?.note ?? '').toLowerCase().includes(q)
@@ -128,41 +143,19 @@ export default function TransactionsTable({
     [transactions],
   )
 
-  const nonMonthly = rows.filter((t) => {
-    const f = frequencies[t.merchantKey]
-    return f && f !== 'monthly' && f !== 'oneoff'
-  })
-  const normalizedTotal = rows.reduce((sum, t) => {
-    const f = frequencies[t.merchantKey] ?? 'monthly'
-    return sum + (f === 'oneoff' ? t.amount : monthlyEquivalent(t.amount, f))
-  }, 0)
+  const freqOf = (t: Transaction): Frequency =>
+    frequencies[t.merchantKey] ?? detected[t.merchantKey]?.frequency ?? 'oneoff'
+  const spread = (t: Transaction) => !['monthly', 'oneoff'].includes(freqOf(t))
+  const nonMonthly = rows.filter(spread)
+  const normalizedTotal = rows.reduce(
+    (sum, t) => sum + (spread(t) ? monthlyEquivalent(t.amount, freqOf(t)) : t.amount),
+    0,
+  )
+
+  const events = notes.notes.filter((n) => n.effect === 'one_time')
 
   return (
     <div className="grid">
-      {formOpen && (
-        <ManualPaymentForm
-          editing={editingManual ?? undefined}
-          defaultDate={`${month}-01`}
-          onSave={(draft, frequency) => {
-            onSaveManual(draft, frequency)
-            setFormOpen(false)
-            setEditingManual(null)
-          }}
-          onCancel={() => {
-            setFormOpen(false)
-            setEditingManual(null)
-          }}
-        />
-      )}
-
-      {activeGoal && (
-        <div className="notice goal-filter">
-          <span>{tr('מוצגות ההוצאות המשויכות ל')}<strong>{activeGoal.emoji} {activeGoal.name}</strong>{' '}{tr('— כל החודשים, מכל הקטגוריות. סך הכול')}{' '}<strong>{ils(total)}</strong> ב-{txCount(rows.length)}.
-          </span>
-          <button className="btn ghost sm" onClick={onClearGoalFilter}>{tr('ניקוי הסינון')}</button>
-        </div>
-      )}
-
       <div className="page-head">
         <div>
           <h1 className="page-title">{tr('עסקאות')}</h1>
@@ -185,6 +178,38 @@ export default function TransactionsTable({
           }}
         >{tr('+ תשלום שלא בכרטיס')}</button>
       </div>
+
+      {formOpen && (
+        <ManualPaymentForm
+          editing={editingManual ?? undefined}
+          editingFrequency={editingManual ? frequencies[editingManual.merchantKey] : undefined}
+          defaultDate={`${month}-01`}
+          onSave={(draft, frequency) => {
+            onSaveManual(draft, frequency)
+            setFormOpen(false)
+            setEditingManual(null)
+          }}
+          onCancel={() => {
+            setFormOpen(false)
+            setEditingManual(null)
+          }}
+        />
+      )}
+
+      {activeGoal && (
+        <div className="notice goal-filter">
+          <span>
+            {trf('ההוצאות של {goal}, מכל החודשים ומכל הקטגוריות: {sum} ב-{n}.', {
+              goal: `${activeGoal.emoji} ${activeGoal.name}`,
+              sum: ils(total),
+              n: txCount(rows.length),
+            })}
+          </span>
+          <button className="btn ghost sm" onClick={onClearGoalFilter}>{tr('ניקוי הסינון')}</button>
+        </div>
+      )}
+
+      {switcher}
 
       <div className="filter-row">
         {query && (
@@ -252,7 +277,7 @@ export default function TransactionsTable({
 
       <div className="card flush">
         <div className="table-wrap">
-          <table className="tx-table responsive">
+          <table className="tx-table packed purchases responsive">
             <thead>
               <tr>
                 <th style={{ width: 34 }} />
@@ -268,8 +293,9 @@ export default function TransactionsTable({
               {rows.map((t) => {
                 const ann = annotations[t.id]
                 const isOpen = expanded.has(t.id)
-                const freq = frequencies[t.merchantKey] ?? 'monthly'
+                const freq = freqOf(t)
                 const goal = goals.find((g) => g.id === ann?.goalId)
+                const event = events.find((n) => noteMatches(n, t))
 
                 return [
                   <tr
@@ -282,10 +308,10 @@ export default function TransactionsTable({
                         ▾
                       </span>
                     </td>
-                    <td className="num dim" data-label={tr('תאריך')}>
+                    <td className="num dim tx-date" data-label={tr('תאריך')}>
                       {shortDate(t.date)}
                       {showAllMonths && (
-                        <div className="mini-label">חיוב: {monthLabel(transactionMonth(t))}</div>
+                        <div className="mini-label">{trf('חיוב: {month}', { month: monthLabel(transactionMonth(t)) })}</div>
                       )}
                     </td>
                     <td className="cell-merchant">
@@ -297,6 +323,11 @@ export default function TransactionsTable({
                           cur: t.installment.current,
                           total: t.installment.total,
                         })}
+                        </span>
+                      )}
+                      {(event || t.oneOff) && (
+                        <span className="note-tag event tag" title={event?.text}>
+                          {event ? tr('אירוע') : tr('חד-פעמי')}
                         </span>
                       )}
                       {goal && (
@@ -312,17 +343,17 @@ export default function TransactionsTable({
                         </div>
                       )}
                     </td>
-                    <td className="num strong" data-label={tr('סכום')}>
+                    <td className="num strong tx-amount" data-label={tr('סכום')}>
                       <span>
                         {ilsExact(t.amount)}
-                        {freq !== 'monthly' && freq !== 'oneoff' && (
+                        {spread(t) && (
                           <div className="mini-label">
-                            ≈ {ils(monthlyEquivalent(t.amount, freq))} בחודש
+                            ≈ {trf('{sum} בחודש', { sum: ils(monthlyEquivalent(t.amount, freq)) })}
                           </div>
                         )}
                       </span>
                     </td>
-                    <td data-label={tr('קטגוריה')} onClick={(e) => e.stopPropagation()}>
+                    <td className="tx-category" data-label={tr('קטגוריה')} onClick={(e) => e.stopPropagation()}>
                       <select
                         className="cat-select"
                         value={t.category}
@@ -337,7 +368,7 @@ export default function TransactionsTable({
                         ))}
                       </select>
                     </td>
-                    <td data-label={tr('נחיצות')} onClick={(e) => e.stopPropagation()}>
+                    <td className="tx-need" data-label={tr('נחיצות')} onClick={(e) => e.stopPropagation()}>
                       <select
                         className={`need-select ${t.necessity}`}
                         value={t.necessity}
@@ -352,20 +383,15 @@ export default function TransactionsTable({
                         ))}
                       </select>
                     </td>
-                    <td data-label={tr('תדירות')} onClick={(e) => e.stopPropagation()}>
-                      <select
+                    <td className="tx-often" data-label={tr('תדירות')} onClick={(e) => e.stopPropagation()}>
+                      <FrequencySelect
                         className="freq-select"
-                        value={freq}
-                        onChange={(e) =>
-                          onSetMerchantRule(t.merchantKey, { frequency: e.target.value as Frequency })
-                        }
-                      >
-                        {FREQUENCIES.map((f) => (
-                          <option key={f} value={f}>
-                            {tr(FREQUENCY_SHORT[f])}
-                          </option>
-                        ))}
-                      </select>
+                        name={t.merchant}
+                        chosen={frequencies[t.merchantKey]}
+                        detected={detected[t.merchantKey]?.frequency}
+                        mixed={detected[t.merchantKey]?.mixed}
+                        onChange={(frequency) => onSetMerchantRule(t.merchantKey, { frequency })}
+                      />
                     </td>
                   </tr>,
 
@@ -417,6 +443,37 @@ export default function TransactionsTable({
                                 <span className="mini-label">{tr('הגדירו יעדים בלשונית "הכנסות ויעדים"')}</span>
                               )}
                             </label>
+
+                            <div className="tx-context">
+                              {event ? (
+                                <span>{trf('שייך לאירוע "{name}", ולכן לא נספר בממוצעים.', { name: event.text })}</span>
+                              ) : (
+                                <button
+                                  className={`chip ${t.oneOff ? 'active' : ''}`}
+                                  aria-pressed={!!t.oneOff}
+                                  onClick={() => onSetOneOff(t.id, !t.oneOff)}
+                                >
+                                  {tr('קנייה חד-פעמית, לא לספור בממוצעים')}
+                                </button>
+                              )}
+                              {!notes.readOnly && (
+                                <button
+                                  className="link-btn"
+                                  onClick={() =>
+                                    notes.onOpen(
+                                      event ?? {
+                                        fromMonth: t.date.slice(0, 7),
+                                        toMonth: t.date.slice(0, 7),
+                                        category: t.category,
+                                        merchantKey: t.merchantKey,
+                                      },
+                                    )
+                                  }
+                                >
+                                  {event ? tr('עריכת האירוע') : tr('חלק ממשהו גדול יותר? ספרו מה קרה')}
+                                </button>
+                              )}
+                            </div>
 
                             <div className="insight">{txInsight(t, freq, cats.byId(t.category).name, cats.byId(t.category).isFallback)}</div>
                           </div>
@@ -474,7 +531,10 @@ export default function TransactionsTable({
                                 <div className="detail-line">
                                   <span>{tr('תשלומים')}</span>
                                   <strong>
-                                    {t.installment.current} מתוך {t.installment.total}
+                                    {trf('{cur} מתוך {total}', {
+                                      cur: t.installment.current,
+                                      total: t.installment.total,
+                                    })}
                                   </strong>
                                 </div>
                                 {(() => {
@@ -487,10 +547,10 @@ export default function TransactionsTable({
                                   const missing = t.installment!.current - 1
                                   return (
                                     <div className="notice warn" style={{ fontSize: 12, marginTop: 6 }}>
-                                      {missing === 1 ? tr('תשלום קודם אחד') : trf('{n} תשלומים קודמים', { n: missing })}{' '}
-                                      של העסקה הזו חויבו לפני {monthLabel(earliestMonth)} ולא נכללים
-                                      בנתונים. ייבאו את הקבצים של אותם חודשים כדי לראות את העסקה
-                                      במלואה.
+                                      {trf('{n} של העסקה הזו חויבו לפני {month} ולא נכללים בנתונים. ייבאו את הקבצים של אותם חודשים כדי לראות אותה במלואה.', {
+                                        n: missing === 1 ? tr('תשלום קודם אחד') : trf('{n} תשלומים קודמים', { n: missing }),
+                                        month: monthLabel(earliestMonth),
+                                      })}
                                     </div>
                                   )
                                 })()}
@@ -559,7 +619,7 @@ export default function TransactionsTable({
 function txInsight(t: Transaction, freq: Frequency, categoryName: string, isFallback?: boolean): string {
   if (t.installment && t.installment.total > t.installment.current) {
     const left = t.installment.total - t.installment.current
-    return trf('תשלום {cur} מתוך {total} — עוד {sum} מחויבים ולא שולמו. מופיע גם בלשונית חיובים קבועים.', {
+    return trf('תשלום {cur} מתוך {total}. עוד {sum} מחויבים ולא שולמו. מופיע גם ב״איפה לחסוך״, תחת חיובים קבועים.', {
       cur: t.installment.current,
       total: t.installment.total,
       sum: ils(left * t.amount),
@@ -581,11 +641,11 @@ function txInsight(t: Transaction, freq: Frequency, categoryName: string, isFall
   }
   if (freq !== 'monthly' && freq !== 'oneoff') {
     return trf('חיוב {freq}. במקביל לחודש זה שווה ל-{sum} — המספר שמשווים מול תקציב.', {
-      freq: tr(FREQUENCY_LABEL[freq]),
+      freq: frequencyInText(freq),
       sum: ils(monthlyEquivalent(t.amount, freq)),
     })
   }
   return freq === 'oneoff'
-    ? tr('הוצאה חד־פעמית — לא נספרת בזיהוי חיובים קבועים.')
-    : tr('סימון תדירות נכון מונע מחודש עם חיוב גדול להיראות כמו חריגה.')
+    ? tr('זה לא נספר כחיוב קבוע. אם זה מנוי או חשבון שחוזר, בחרו תדירות בשורה שלמעלה.')
+    : tr('חיוב קבוע, כל חודש. מופיע גם ב״איפה לחסוך״, תחת חיובים קבועים.')
 }

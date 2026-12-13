@@ -45,7 +45,7 @@ const clip = (s: string) => (s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT - 1)}�
 export class Oshit {
   constructor(private readonly config: Pick<Config, 'oshitUrl' | 'token' | 'household'>) {}
 
-  private async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
+  private async call(method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = 10_000): Promise<Response> {
     const res = await fetch(`${this.config.oshitUrl}${path}`, {
       method,
       headers: {
@@ -53,7 +53,7 @@ export class Oshit {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     if (!res.ok) throw new Error(`Osh.it ${method} ${path.split('?')[0]}: HTTP ${res.status}`)
     return res
@@ -129,6 +129,16 @@ export class Oshit {
     } catch {
       return null
     }
+  }
+
+  /** ההודעה הבאה לשיחה עם Osh. הבקשה נשארת פתוחה עד 25 שניות, ונענית ברגע שנכתבה הודעה */
+  async nextTurn<T>(): Promise<T | null> {
+    const res = await this.call('GET', `/api/agents/osh/next?${this.q}&wait=25`, undefined, 40_000)
+    return res.status === 204 ? null : ((await res.json()) as T)
+  }
+
+  async answerTurn(id: string, answer: object): Promise<void> {
+    await this.post(`/api/agents/osh/${encodeURIComponent(id)}`, { ...answer })
   }
 
   async budget(): Promise<Budget> {

@@ -44,8 +44,8 @@ export const TOOL_CATALOG = {
   get_spending_summary: {
     label: 'סיכום הוצאות',
     labelEn: 'Spending summary',
-    sends: 'סכומים לפי קטגוריה וחודש, ותקציבים. רשימת העסקאות לא נשלחת.',
-    sendsEn: 'Totals by category and month, and budgets. The transaction list is never sent.',
+    sends: 'סכומים לפי קטגוריה וחודש, תקציבים, ומה שסיפרתם ל-Osh. יעדים והכנסות רק אם הדלקתם את השיתוף במסך של Osh. רשימת העסקאות לא נשלחת.',
+    sendsEn: 'Totals by category and month, budgets, and what you told Osh. Goals and incomes only if you turned on sharing on the Osh page. The transaction list is never sent.',
   },
   get_flagged_items: {
     label: 'פריטים חריגים',
@@ -669,6 +669,13 @@ function setSetting(householdId: string, key: string, value: unknown) {
      ON CONFLICT(household_id, key) DO UPDATE SET value = excluded.value`,
   ).run(householdId, key, JSON.stringify(value))
 }
+
+/**
+ * יעדים, הכנסות ושינויים מתוכננים נשלחים ל-Anthropic — לשיחה עם Osh ולסוכנים —
+ * רק אחרי שהבעלים הדליק את זה. בלי זה יוצאים סיכומי ההוצאות בלבד.
+ */
+export const sharesPlan = (householdId: string) => getSetting<boolean>(householdId, 'share_plan') === true
+export const setSharesPlan = (householdId: string, share: boolean) => setSetting(householdId, 'share_plan', share || null)
 
 export interface TelegramLink {
   chatId: number
